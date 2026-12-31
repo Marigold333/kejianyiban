@@ -1,0 +1,1 @@
+{"name":"guanzhongkuidao","version":"1.1.0","private":true,"scripts":{"build":"echo ok","start":"node server.cjs"},"engines":{"node":"22.x"}}
