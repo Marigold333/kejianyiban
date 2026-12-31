@@ -4268,30 +4268,6 @@ var require_pics = __commonJS({
       }
       return out;
     }
-    function soft(src, sw, sh, k) {
-      const f = (t) => {
-        t = Math.abs(t);
-        return t < 1 ? (7 * t * t * t - 12 * t * t + 16 / 3) / 6 : t < 2 ? (-7 / 3 * t * t * t + 12 * t * t - 20 * t + 32 / 3) / 6 : 0;
-      };
-      const pass = (s, w, h, W2, H2, at) => {
-        const o = new Float32Array(W2 * H2 * 3);
-        for (let y = 0; y < H2; y++) for (let x = 0; x < W2; x++) {
-          const p = ((at ? x : y) + 0.5) / k - 0.5, b = Math.floor(p), n = at ? w : h;
-          for (let j = b - 1; j <= b + 2; j++) {
-            const c = f(p - j), q = Math.max(0, Math.min(n - 1, j)), i = (at ? y * w + q : q * w + x) * 3, e = (y * W2 + x) * 3;
-            o[e] += s[i] * c;
-            o[e + 1] += s[i + 1] * c;
-            o[e + 2] += s[i + 2] * c;
-          }
-        }
-        return o;
-      };
-      const a = new Float32Array(sw * sh * 3);
-      for (let i = 0; i < sw * sh; i++) for (let c = 0; c < 3; c++) a[i * 3 + c] = src[i * 4 + c];
-      const W = sw * k, H = sh * k, v = pass(pass(a, sw, sh, W, sh, true), W, sh, W, H, false), out = Buffer.alloc(W * H * 4, 255);
-      for (let i = 0; i < W * H; i++) for (let c = 0; c < 3; c++) out[i * 4 + c] = Math.max(0, Math.min(255, v[i * 3 + c] + 0.5));
-      return out;
-    }
     function crop(src, sw, x, y, w, h) {
       const out = Buffer.allocUnsafe(w * h * 4);
       for (let r = 0; r < h; r++) src.copy(out, r * w * 4, ((y + r) * sw + x) * 4, ((y + r) * sw + x + w) * 4);
@@ -4299,8 +4275,8 @@ var require_pics = __commonJS({
     }
     function master(png, kind) {
       let { data, width: w, height: h } = png;
-      if (kind === "skin") return { data: resize(data, w, h, 1920, 1080), w: 1920, h: 1080 };
-      if (kind === "item") return { data, w, h };
+      if (kind === "skin") return { data, w, h: Math.round(w * 9 / 16), nh: h };
+      if (kind === "item") return { data, w, h, nh: h };
       let x0 = w, y0 = h, x1 = 0, y1 = 0;
       for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if (data[(y * w + x) * 4 + 3] > 90) {
         if (x < x0) x0 = x;
@@ -4313,13 +4289,13 @@ var require_pics = __commonJS({
         x1 = w - 1;
         y1 = h - 1;
       }
-      const cw = x1 - x0 + 1, ch = y1 - y0 + 1, k = Math.min(1, 1500 / Math.max(cw, ch)), W = Math.round(cw * k), H = Math.round(ch * k);
-      return { data: resize(crop(data, w, x0, y0, cw, ch), cw, ch, W, H), w: W, h: H, alpha: true };
+      const cw = x1 - x0 + 1, ch = y1 - y0 + 1, k = Math.min(1, 2400 / Math.max(cw, ch)), W = Math.round(cw * k), H = Math.round(ch * k);
+      return { data: resize(crop(data, w, x0, y0, cw, ch), cw, ch, W, H), w: W, h: H, nh: H };
     }
     function flatten(m) {
-      const d = m.data, cover = new Uint8Array(m.w * m.h);
+      const d = m.data, cover = new Uint8Array(m.w * m.nh);
       for (let i = 0, p = 0; i < d.length; i += 4, p++) {
-        const a = d[i + 3] / 255, y = (p / m.w | 0) / m.h;
+        const a = d[i + 3] / 255, y = (p / m.w | 0) / m.nh;
         cover[p] = a > 0.5 ? 1 : 0;
         if (a < 1) {
           d[i] = d[i] * a + (52 - 22 * y) * (1 - a);
@@ -4346,10 +4322,10 @@ var require_pics = __commonJS({
       return [Math.max(4, Math.round(w)), Math.max(4, Math.round(h))];
     };
     function look(m, x, y, w, h) {
-      const N = 26;
+      const N = 26, sy = m.nh / m.h;
       let s = 0, s2 = 0, e = 0, cov = 0, prev = 0;
       for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-        const p = (y + (j + 0.5) * h / N | 0) * m.w + (x + (i + 0.5) * w / N | 0), q = p * 4;
+        const p = ((y + (j + 0.5) * h / N) * sy | 0) * m.w + (x + (i + 0.5) * w / N | 0), q = p * 4;
         const l = m.data[q] * 0.3 + m.data[q + 1] * 0.59 + m.data[q + 2] * 0.11;
         s += l;
         s2 += l * l;
@@ -4360,7 +4336,7 @@ var require_pics = __commonJS({
       const n = N * N, mean = s / n;
       return { mean, detail: Math.sqrt(Math.max(0, s2 / n - mean * mean)) + e / n, cover: cov / n };
     }
-    function pick(m, f0, rnd = Math.random) {
+    function pick(m, f0, step = 0.1, rnd = Math.random) {
       const [w, h] = sizeOf(m.w, m.h, f0, f0), all = [];
       for (let i = 0; i < 48; i++) {
         const x = Math.floor(rnd() * (m.w - w + 1)), y = Math.floor(rnd() * (m.h - h + 1)), v = look(m, x, y, w, h);
@@ -4370,7 +4346,7 @@ var require_pics = __commonJS({
       const c = all[Math.floor(rnd() * 20)];
       const cx = c.x + w / 2, cy = c.y + h / 2, out = [];
       for (let k = 0; ; k++) {
-        const f = Math.min(1, f0 + 0.1 * k), [W, H] = sizeOf(m.w, m.h, f, f0);
+        const f = Math.min(1, f0 + step * k), [W, H] = sizeOf(m.w, m.h, f, f0);
         out.push({ f, w: W, h: H, x: Math.max(0, Math.min(m.w - W, Math.round(cx - W / 2))), y: Math.max(0, Math.min(m.h - H, Math.round(cy - H / 2))) });
         if (f >= 0.999) return out;
       }
@@ -4404,8 +4380,8 @@ var require_pics = __commonJS({
         throw err;
       };
       const jobs = {
-        async load({ id, urls, kind, f0 }) {
-          const m = flatten(master(PNG.sync.read(await get(urls)), kind)), levels = pick(m, f0);
+        async load({ id, urls, kind, f0, step }) {
+          const m = flatten(master(PNG.sync.read(await get(urls)), kind)), levels = pick(m, f0, step);
           delete m.cover;
           keep.set(id, { m, levels, enc: /* @__PURE__ */ new Map() });
           return { w: m.w, h: m.h, levels };
@@ -4416,23 +4392,21 @@ var require_pics = __commonJS({
           let b = k.enc.get(level);
           if (!b) {
             const { m } = k;
-            const tiny = m.w < 200, K = 8;
-            if (tiny) {
-              const r = level === "full" ? { x: 0, y: 0, w: m.w, h: m.h } : k.levels[level];
-              b = jpeg.encode({ data: soft(crop(m.data, m.w, r.x, r.y, r.w, r.h), r.w, r.h, K), width: r.w * K, height: r.h * K }, 90).data;
-            } else if (level === "full") {
-              const s = Math.min(1, 1280 / Math.max(m.w, m.h)), w = Math.round(m.w * s), h = Math.round(m.h * s);
-              b = jpeg.encode({ data: resize(m.data, m.w, m.h, w, h), width: w, height: h }, 82).data;
+            const r = level === "full" ? { x: 0, y: 0, w: m.w, h: m.h } : k.levels[level], sy = m.nh / m.h;
+            let w = r.w, y = Math.round(r.y * sy), h = Math.max(4, Math.min(m.nh - y, Math.round(r.h * sy))), d = crop(m.data, m.w, r.x, y, w, h);
+            if (m.w < 200) {
+              const p = new PNG({ width: w, height: h });
+              d.copy(p.data);
+              b = PNG.sync.write(p);
             } else {
-              const r = k.levels[level];
-              let w = r.w, h = r.h, d = crop(m.data, m.w, r.x, r.y, r.w, r.h), s = 960 / Math.max(w, h);
+              const s = 2048 / Math.max(w, h);
               if (s < 1) {
                 const W = Math.round(w * s), H = Math.round(h * s);
                 d = resize(d, w, h, W, H);
                 w = W;
                 h = H;
               }
-              b = jpeg.encode({ data: d, width: w, height: h }, 86).data;
+              b = jpeg.encode({ data: d, width: w, height: h }, level === "full" ? 90 : 95).data;
             }
             k.enc.set(level, b);
           }
@@ -8350,7 +8324,7 @@ var require_room = __commonJS({
     var crypto = require("crypto");
     var id = (n) => crypto.randomBytes(n).toString("hex");
     var TYPES = { skin: 3, art: 1.4, shop: 2, neutral: 0.8 };
-    var SIZE = { big: [0.16, 0.4], mid: [0.09, 0.26], small: [0.045, 0.16] };
+    var SIZE = { p3: 0.03, p5: 0.05, p7: 0.07 };
     var HOST = "https://cdn.cloudflare.steamstatic.com/apps/dota2/";
     var ALT = "https://cdn.akamai.steamstatic.com/apps/dota2/";
     var VPK = "https://dotabase.dillerm.io/dota-vpk/panorama/images/";
@@ -8372,7 +8346,7 @@ var require_room = __commonJS({
         this.q = null;
         this.next = null;
         this.gen = 0;
-        this.set = { types: ["skin", "art", "shop", "neutral"], rounds: 5, time: 60, tries: 0, size: "mid", hint: true };
+        this.set = { types: ["skin", "art", "shop", "neutral"], rounds: 5, time: 60, tries: 0, size: "p5", grow: "five", hint: true };
       }
       /* ---- 进出 ---- */
       add(name, send) {
@@ -8456,6 +8430,7 @@ var require_room = __commonJS({
             id: q.id,
             kind: q.kind,
             level: this.level,
+            prev: this.prev,
             pic: `pic/${q.id}/${show ? "full" : this.level}.jpg`,
             r: this.rel(show),
             f: q.levels[this.level].f,
@@ -8468,7 +8443,7 @@ var require_room = __commonJS({
         };
       }
       rel(show) {
-        const L = this.q.levels, a = L[show ? this.level : Math.max(0, this.level - 1)], b = show ? { x: 0, y: 0, w: this.q.w, h: this.q.h } : L[this.level];
+        const L = this.q.levels, a = L[show ? this.level : this.prev], b = show ? { x: 0, y: 0, w: this.q.w, h: this.q.h } : L[this.level];
         return { a: b.w / b.h, x: (a.x - b.x) / b.w, y: (a.y - b.y) / b.h, w: a.w / b.w, h: a.h / b.h };
       }
       push() {
@@ -8521,6 +8496,7 @@ var require_room = __commonJS({
         if (k === "time" && int(v, 5, 600)) s.time = v;
         if (k === "tries" && int(v, 0, 999)) s.tries = v;
         if (k === "size" && SIZE[v]) s.size = v;
+        if (k === "grow" && ["five", "each"].includes(v)) s.grow = v;
         if (k === "hint") s.hint = !!v;
       }
       /* ---- 出题 ---- */
@@ -8543,12 +8519,12 @@ var require_room = __commonJS({
         const a = free[Math.random() * free.length | 0];
         this.used.add(tag + a.k);
         const f = SIZE[s.size];
-        if (!hero) return { cat: "item", kind: "item", a, f0: f[1], urls: urls.item(a.icons[Math.random() * a.icons.length | 0]) };
+        if (!hero) return { cat: "item", kind: "item", a, f0: f, urls: urls.item(a.icons[Math.random() * a.icons.length | 0]) };
         if (type === "skin" && a.skins.length) {
           const [p, n] = a.skins[Math.random() * a.skins.length | 0];
-          return { cat: "hero", kind: "skin", a, skin: n, f0: f[0], urls: urls.skin(p) };
+          return { cat: "hero", kind: "skin", a, skin: n, f0: f, urls: urls.skin(p) };
         }
-        return { cat: "hero", kind: "art", a, f0: f[0] * 1.15, urls: urls.art(a.k) };
+        return { cat: "hero", kind: "art", a, f0: f, urls: urls.art(a.k) };
       }
       async prep() {
         let err;
@@ -8556,7 +8532,7 @@ var require_room = __commonJS({
           const q = this.choose();
           q.id = id(10);
           try {
-            Object.assign(q, await this.pics.load({ id: q.id, urls: q.urls, kind: q.kind, f0: q.f0 }));
+            Object.assign(q, await this.pics.load({ id: q.id, urls: q.urls, kind: q.kind, f0: q.f0, step: this.set.grow === "each" ? 0.01 : 0.1 }));
             await this.pics.pic(q.id, 0);
             return q;
           } catch (e) {
@@ -8612,7 +8588,8 @@ var require_room = __commonJS({
         }
         if (gen !== this.gen) return this.pics.free(q.id);
         this.q = q;
-        this.level = 0;
+        this.level = this.prev = 0;
+        this.miss = 0;
         this.phase = "guess";
         this.t0 = Date.now();
         this.until = this.t0 + this.set.time * 1e3;
@@ -8624,8 +8601,12 @@ var require_room = __commonJS({
         }, this.set.time * 1e3);
         this.sys(`第 ${this.round} 题：猜${q.cat === "hero" ? "英雄" : "物品"}`, "sep");
         this.push();
-        this.pics.pic(q.id, 1).catch(() => {
+        if (this.set.grow === "five") this.pics.pic(q.id, 1).catch(() => {
         });
+        setTimeout(() => {
+          if (this.q === q) this.pics.pic(q.id, "full").catch(() => {
+          });
+        }, 1500).unref?.();
         if (this.round < this.set.rounds) {
           this.next = this.prep();
           this.next.catch(() => {
@@ -8663,6 +8644,7 @@ var require_room = __commonJS({
           if (p.guessed.has(k)) return this.note(p, `${this.names[this.q.cat].by.get(k).cn} 你已经猜过了，不扣次数`);
           p.guessed.add(k);
           p.wrong++;
+          this.miss++;
           this.all({ ...msg, k: "bad", n: p.wrong });
           if (this.set.tries && p.wrong >= this.set.tries) {
             p.out = true;
@@ -8679,12 +8661,33 @@ var require_room = __commonJS({
           if (this.players.some((p) => p.on)) this.end();
           return;
         }
+        if (this.set.grow === "each") return void this.creep();
         const lv = Math.min(this.q.levels.length - 1, Math.floor(Math.min(...live.map((p) => p.wrong)) / STEP));
         if (lv > this.level) {
+          this.prev = this.level;
           this.level = lv;
           this.sys(`还在猜的人都错满 ${lv * STEP} 次，画面多露出一点`, "zoom");
           if (this.q.levels[lv + 1]) this.pics.pic(this.q.id, lv + 1).catch(() => {
           });
+        }
+      }
+      async creep() {
+        if (this.creeping) return;
+        this.creeping = true;
+        try {
+          for (let q; (q = this.q) && this.phase === "guess"; ) {
+            const lv = Math.min(q.levels.length - 1, this.miss);
+            if (lv <= this.level) break;
+            await this.pics.pic(q.id, lv);
+            if (this.q !== q || this.phase !== "guess") continue;
+            this.prev = this.level;
+            this.level = lv;
+            this.push();
+          }
+        } catch (e) {
+          console.error("放大失败：", e.message);
+        } finally {
+          this.creeping = false;
         }
       }
       end() {
@@ -8955,10 +8958,14 @@ function main() {
       if (q.method !== "GET" && q.method !== "HEAD") return send(r, 405, "text/plain", "no");
       if (u === "/" || u === "/index.html") return send(r, 200, "text/html; charset=utf-8", fs.readFileSync(html), { "cache-control": "no-cache" });
       if (u === "/font.woff2") return send(r, 200, "font/woff2", fs.readFileSync(path.join(DIR, "font.woff2")), { "cache-control": "max-age=604800" });
+      if (u === "/sr.js" || u === "/sr.bin") return send(r, 200, u === "/sr.js" ? "text/javascript" : "application/octet-stream", fs.readFileSync(path.join(DIR, u.slice(1))), { "cache-control": "max-age=604800" });
       if (u === "/names.json") return send(r, 200, "application/json; charset=utf-8", list, { "cache-control": "no-cache" });
       if (m = u.match(/^\/pic\/([0-9a-f]{20})\/(full|\d{1,2})\.jpg$/)) {
         const lv = m[2] === "full" ? "full" : +m[2];
-        for (const room of rooms.values()) if (room.allow(m[1], lv)) return send(r, 200, "image/jpeg", await pics.pic(m[1], lv), { "cache-control": "private, max-age=900" });
+        for (const room of rooms.values()) if (room.allow(m[1], lv)) {
+          const b = await pics.pic(m[1], lv);
+          return send(r, 200, b[0] === 137 ? "image/png" : "image/jpeg", b, { "cache-control": "private, max-age=900" });
+        }
         return send(r, 404, "text/plain", "no");
       }
       send(r, 404, "text/plain", "404");
