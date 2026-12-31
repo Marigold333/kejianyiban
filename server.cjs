@@ -4249,15 +4249,80 @@ var require_jpeg_js = __commonJS({
 // src/pics.js
 var require_pics = __commonJS({
   "src/pics.js"(exports2, module2) {
-    var { Worker, isMainThread: isMainThread2, parentPort, workerData } = require("worker_threads");
+    var { fork } = require("child_process");
     var fs = require("fs");
     var path = require("path");
     var crypto = require("crypto");
+    var zlib = require("zlib");
     var { PNG } = require_png();
     var jpeg = require_jpeg_js();
+    function decode(buf) {
+      let p = 8, w = 0, h = 0, ct = 0, ok = true;
+      const z = [];
+      while (p + 8 <= buf.length) {
+        const n = buf.readUInt32BE(p), t = buf.toString("latin1", p + 4, p + 8), d = buf.subarray(p + 8, p + 8 + n);
+        p += 12 + n;
+        if (t === "IHDR") {
+          w = d.readUInt32BE(0);
+          h = d.readUInt32BE(4);
+          ct = d[9];
+          ok = d[8] === 8 && (ct === 2 || ct === 6) && !d[12];
+          if (w * h > 3e7) throw new Error("图片太大");
+        } else if (t === "tRNS") ok = false;
+        else if (t === "IDAT") z.push(d);
+        else if (t === "IEND") break;
+      }
+      if (!ok) {
+        const g = PNG.sync.read(buf);
+        return { data: g.data, width: g.width, height: g.height };
+      }
+      const c = ct === 6 ? 4 : 3, L = w * c, raw = zlib.inflateSync(z.length === 1 ? z[0] : Buffer.concat(z), { maxOutputLength: (L + 1) * h + 1024 });
+      for (let y = 0; y < h; y++) {
+        const f = raw[y * (L + 1)], o = y * (L + 1) + 1, u = o - L - 1;
+        if (f === 1) for (let i = c; i < L; i++) raw[o + i] += raw[o + i - c];
+        else if (f === 2) {
+          if (y) for (let i = 0; i < L; i++) raw[o + i] += raw[u + i];
+        } else if (f === 3) for (let i = 0; i < L; i++) raw[o + i] += (i >= c ? raw[o + i - c] : 0) + (y ? raw[u + i] : 0) >> 1;
+        else if (f === 4) for (let i = 0; i < L; i++) {
+          const a = i >= c ? raw[o + i - c] : 0, b = y ? raw[u + i] : 0, e = i >= c && y ? raw[u + i - c] : 0, q = a + b - e, pa = Math.abs(q - a), pb = Math.abs(q - b), pc = Math.abs(q - e);
+          raw[o + i] += pa <= pb && pa <= pc ? a : pb <= pc ? b : e;
+        }
+      }
+      if (c === 4) {
+        for (let y = 0; y < h; y++) raw.copyWithin(y * L, y * (L + 1) + 1, (y + 1) * (L + 1));
+        return { data: raw.subarray(0, L * h), width: w, height: h };
+      }
+      const out = Buffer.allocUnsafeSlow(w * h * 4);
+      for (let y = 0, q = 0; y < h; y++) for (let i = y * (L + 1) + 1, e = i + L; i < e; i += 3) {
+        out[q++] = raw[i];
+        out[q++] = raw[i + 1];
+        out[q++] = raw[i + 2];
+        out[q++] = 255;
+      }
+      return { data: out, width: w, height: h };
+    }
+    var pack = (m) => {
+      const n = m.w * m.nh, d = Buffer.allocUnsafeSlow(n * 3);
+      for (let i = 0, a = 0, b = 0; i < n; i++, a += 4) {
+        d[b++] = m.data[a];
+        d[b++] = m.data[a + 1];
+        d[b++] = m.data[a + 2];
+      }
+      return { w: m.w, h: m.h, nh: m.nh, rgb: d };
+    };
+    var cut = (m, x, y, w, h) => {
+      const o = Buffer.allocUnsafeSlow(w * h * 4);
+      for (let r = 0, q = 0; r < h; r++) for (let i = ((y + r) * m.w + x) * 3, e = i + w * 3; i < e; i += 3) {
+        o[q++] = m.rgb[i];
+        o[q++] = m.rgb[i + 1];
+        o[q++] = m.rgb[i + 2];
+        o[q++] = 255;
+      }
+      return o;
+    };
     function resize(src, sw, sh, w, h) {
       if (sw === w && sh === h) return src;
-      const out = Buffer.allocUnsafe(w * h * 4), kx = sw / w, ky = sh / h;
+      const out = Buffer.allocUnsafeSlow(w * h * 4), kx = sw / w, ky = sh / h;
       for (let y = 0; y < h; y++) {
         const fy = Math.max(0, Math.min(sh - 1, (y + 0.5) * ky - 0.5)), y0 = fy | 0, y1 = Math.min(sh - 1, y0 + 1), ty = fy - y0;
         for (let x = 0; x < w; x++) {
@@ -4289,7 +4354,7 @@ var require_pics = __commonJS({
         x1 = w - 1;
         y1 = h - 1;
       }
-      const cw = x1 - x0 + 1, ch = y1 - y0 + 1, k = Math.min(1, 2400 / Math.max(cw, ch)), W = Math.round(cw * k), H = Math.round(ch * k);
+      const cw = x1 - x0 + 1, ch = y1 - y0 + 1, k = Math.min(1, 1800 / Math.max(cw, ch)), W = Math.round(cw * k), H = Math.round(ch * k);
       return { data: resize(crop(data, w, x0, y0, cw, ch), cw, ch, W, H), w: W, h: H, nh: H };
     }
     function flatten(m) {
@@ -4351,8 +4416,14 @@ var require_pics = __commonJS({
         if (f >= 0.999) return out;
       }
     }
-    if (!isMainThread2 && workerData?.gtd) {
-      const dir = workerData.cache, keep = /* @__PURE__ */ new Map();
+    var isPics2 = process.env.GZKD_PICS === "1" && !!process.send;
+    if (isPics2) {
+      process.on("disconnect", () => process.exit());
+      for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => {
+      });
+      const dir = process.env.GZKD_CACHE, keep = /* @__PURE__ */ new Map();
+      const gc = global.gc || (() => {
+      });
       const get = async (urls) => {
         let err;
         for (const u of urls) {
@@ -4379,11 +4450,11 @@ var require_pics = __commonJS({
         }
         throw err;
       };
+      let count = 0;
       const jobs = {
         async load({ id, urls, kind, f0, step }) {
-          const m = flatten(master(PNG.sync.read(await get(urls)), kind)), levels = pick(m, f0, step);
-          delete m.cover;
-          keep.set(id, { m, levels, enc: /* @__PURE__ */ new Map() });
+          const m = flatten(master(decode(await get(urls)), kind)), levels = pick(m, f0, step);
+          keep.set(id, { m: pack(m), levels, enc: /* @__PURE__ */ new Map() });
           return { w: m.w, h: m.h, levels };
         },
         pic({ id, level }) {
@@ -4393,13 +4464,13 @@ var require_pics = __commonJS({
           if (!b) {
             const { m } = k;
             const r = level === "full" ? { x: 0, y: 0, w: m.w, h: m.h } : k.levels[level], sy = m.nh / m.h;
-            let w = r.w, y = Math.round(r.y * sy), h = Math.max(4, Math.min(m.nh - y, Math.round(r.h * sy))), d = crop(m.data, m.w, r.x, y, w, h);
+            let w = r.w, y = Math.round(r.y * sy), h = Math.max(4, Math.min(m.nh - y, Math.round(r.h * sy))), d = cut(m, r.x, y, w, h);
             if (m.w < 200) {
               const p = new PNG({ width: w, height: h });
               d.copy(p.data);
               b = PNG.sync.write(p);
             } else {
-              const s = 2048 / Math.max(w, h);
+              const s = 1600 / Math.max(w, h);
               if (s < 1) {
                 const W = Math.round(w * s), H = Math.round(h * s);
                 d = resize(d, w, h, W, H);
@@ -4409,19 +4480,26 @@ var require_pics = __commonJS({
               b = jpeg.encode({ data: d, width: w, height: h }, level === "full" ? 90 : 95).data;
             }
             k.enc.set(level, b);
+            if (k.enc.size > 4) {
+              for (const l of k.enc.keys()) if (l !== "full" && l !== level) {
+                k.enc.delete(l);
+                break;
+              }
+            }
           }
-          return Uint8Array.from(b);
+          return b;
         },
         free({ id }) {
           keep.delete(id);
         }
       };
-      parentPort.on("message", async ({ n, op, a }) => {
+      process.on("message", async ({ n, op, a }) => {
         try {
-          parentPort.postMessage({ n, r: await jobs[op](a) });
+          process.send({ n, r: await jobs[op](a) });
         } catch (e) {
-          parentPort.postMessage({ n, e: String(e.message || e) });
+          process.send({ n, e: String(e.message || e) });
         }
+        if (op !== "pic" || a.level === "full" || ++count % 4 === 0) gc();
       });
     }
     var Pics2 = class {
@@ -4434,26 +4512,46 @@ var require_pics = __commonJS({
         this.n = 0;
         this.wait = /* @__PURE__ */ new Map();
         this.boot = () => {
-          this.w = new Worker(file, { workerData: { gtd: true, cache } });
-          this.w.on("message", ({ n, r, e }) => {
+          const w = this.w = fork(file, [], {
+            serialization: "advanced",
+            execArgv: ["--expose-gc", "--max-old-space-size=110", "--max-semi-space-size=2"],
+            env: { ...process.env, GZKD_PICS: "1", GZKD_CACHE: cache || "", MALLOC_ARENA_MAX: "2", MALLOC_MMAP_THRESHOLD_: "262144", MALLOC_TRIM_THRESHOLD_: "262144" }
+          });
+          w.on("message", ({ n, r, e }) => {
             const p = this.wait.get(n);
             this.wait.delete(n);
             if (p) e ? p[1](new Error(e)) : p[0](r);
           });
-          this.w.on("error", (e) => {
-            console.error("图片线程出错，正在重启：", e.message);
-            for (const p of this.wait.values()) p[1](e);
+          w.on("error", () => {
+          });
+          w.on("exit", () => {
+            if (this.off) return;
+            console.error("图片进程退出，正在重启");
+            for (const p of this.wait.values()) p[1](new Error("图片进程重启"));
             this.wait.clear();
-            this.boot();
+            setTimeout(this.boot, 300);
           });
         };
         this.boot();
+      }
+      stop() {
+        this.off = true;
+        try {
+          this.w.kill("SIGKILL");
+        } catch {
+        }
       }
       call(op, a) {
         return new Promise((ok, no) => {
           const n = ++this.n;
           this.wait.set(n, [ok, no]);
-          this.w.postMessage({ n, op, a });
+          if (!this.w.connected) {
+            this.wait.delete(n);
+            return no(new Error("图片进程还没准备好"));
+          }
+          this.w.send({ n, op, a }, (e) => {
+            if (e && this.wait.delete(n)) no(e);
+          });
         });
       }
       load(a) {
@@ -4467,7 +4565,7 @@ var require_pics = __commonJS({
         });
       }
     };
-    module2.exports = { Pics: Pics2, resize, crop, master, flatten, pick, sizeOf };
+    module2.exports = { isPics: isPics2, decode, pack, cut, Pics: Pics2, resize, crop, master, flatten, pick, sizeOf };
   }
 });
 
@@ -8335,6 +8433,8 @@ var require_room = __commonJS({
     };
     var STEP = 5;
     var REVEAL = 9e3;
+    var AWARDS = [["fast", (p) => p.first], ["right", (p) => p.right], ["solo", (p) => p.solo]];
+    var EACH = 10;
     var Room = class {
       constructor(code, { pack, names, pics, onEmpty, wait = 1 }) {
         Object.assign(this, { code, pack, names, pics, onEmpty, wait });
@@ -8346,7 +8446,9 @@ var require_room = __commonJS({
         this.q = null;
         this.next = null;
         this.gen = 0;
-        this.set = { types: ["skin", "art", "shop", "neutral"], rounds: 5, time: 60, tries: 0, size: "p5", grow: "five", hint: true };
+        this.cer = null;
+        this.done = 0;
+        this.set = { mode: "rank", types: ["skin", "art", "shop", "neutral"], rounds: 5, time: 60, tries: 0, size: "p5", grow: "five", hint: true };
       }
       /* ---- 进出 ---- */
       add(name, send) {
@@ -8354,7 +8456,7 @@ var require_room = __commonJS({
         let nm = base, i = 2;
         while (this.players.some((p2) => p2.name === nm)) nm = base + i++;
         const c = [0, 1, 2, 3, 4, 5, 6, 7].find((c2) => !this.players.some((p2) => p2.c === c2)) ?? 0;
-        const p = { id: id(4), token: id(12), name: nm, c, send, on: true, score: 0, time: 0, wrong: 0, guessed: /* @__PURE__ */ new Set(), rank: 0, sec: 0, out: false, gain: 0, stamps: [] };
+        const p = { id: id(4), token: id(12), name: nm, c, send, on: true, score: 0, time: 0, wrong: 0, guessed: /* @__PURE__ */ new Set(), rank: 0, sec: 0, out: false, gain: 0, first: 0, right: 0, solo: 0, aw: [], stamps: [] };
         this.players.push(p);
         this.host ??= p.id;
         clearTimeout(this.dead);
@@ -8425,7 +8527,8 @@ var require_room = __commonJS({
           phase: this.phase,
           set: this.set,
           round: this.round,
-          players: this.players.map((x) => ({ id: x.id, name: x.name, c: x.c, on: x.on, score: x.score, time: x.time, wrong: x.wrong, rank: x.rank, sec: x.sec, out: x.out, gain: x.gain })),
+          players: this.players.map((x) => ({ id: x.id, name: x.name, c: x.c, on: x.on, score: x.score, time: x.time, wrong: x.wrong, rank: x.rank, sec: x.sec, out: x.out, gain: x.gain, first: x.first, right: x.right, solo: x.solo, aw: x.aw })),
+          cer: this.cer && (this.phase === "award" || this.phase === "over") ? { ...this.cer.now, left: Math.max(0, this.cer.until - Date.now()) } : null,
           q: q && (live || show) ? {
             id: q.id,
             kind: q.kind,
@@ -8472,7 +8575,8 @@ var require_room = __commonJS({
         else if (m.t === "skip" && this.phase === "guess") {
           this.sys("房主跳过了这一题");
           this.end();
-        } else if (m.t === "stop" && ["guess", "reveal", "loading"].includes(this.phase)) {
+        } else if (m.t === "skipaward" && this.phase === "award") this.award(true);
+        else if (m.t === "stop" && ["guess", "reveal", "loading"].includes(this.phase)) {
           this.sys("房主提前结束了这一局");
           this.finish();
         } else if (m.t === "lobby" && this.phase === "over") {
@@ -8488,6 +8592,7 @@ var require_room = __commonJS({
       }
       config(k, v) {
         const s = this.set, int = (v2, a, b) => Number.isInteger(v2) && v2 >= a && v2 <= b;
+        if (k === "mode" && ["rank", "award"].includes(v)) s.mode = v;
         if (k === "types" && Array.isArray(v)) {
           const t = Object.keys(TYPES).filter((x) => v.includes(x));
           if (t.length) s.types = t;
@@ -8538,6 +8643,7 @@ var require_room = __commonJS({
           } catch (e) {
             err = e;
             console.error("图片没取到，换一题：", e.message);
+            if (/进程/.test(e.message)) await new Promise((k) => setTimeout(k, 800));
           }
         }
         throw err;
@@ -8554,8 +8660,12 @@ var require_room = __commonJS({
         this.next?.then((q) => this.drop(q), () => {
         });
         this.next = null;
+        this.done = 0;
+        this.cer = null;
+        this.game = (this.game || 0) + 1;
         for (const p of this.players) {
-          p.score = p.time = 0;
+          p.score = p.time = p.first = p.right = p.solo = 0;
+          p.aw = [];
         }
         this.sys("新的一局开始了", "sep");
         this.advance();
@@ -8573,7 +8683,7 @@ var require_room = __commonJS({
           p.guessed.clear();
         }
         this.push();
-        if (old) setTimeout(() => this.pics.free(old.id), 15e3).unref?.();
+        if (old) setTimeout(() => this.pics.free(old.id), 4e3).unref?.();
         let q;
         try {
           q = await (this.next || this.prep());
@@ -8623,29 +8733,34 @@ var require_room = __commonJS({
         const msg = { t: "chat", k: "say", id: p.id, name: p.name, c: p.c, text };
         if (this.phase !== "guess") return this.all(msg);
         if (p.rank) return this.all({ ...msg, k: "in" }, (x) => x.rank);
-        const { keys, rest } = this.names[this.q.cat].read(text, this.q.a.k);
-        if (!keys.size) return this.names[this.q.cat].near(text, this.q.a.k) ? this.note(p, p.out ? "你的次数用完了，这条没有发出去" : "很接近了，检查一下有没有打错字。这条没有发出去，也不扣次数") : this.all(msg);
+        const N = this.names[this.q.cat], { keys, vague } = N.read(text, this.q.a.k), no = "这条没有发出去，也不扣次数";
+        if (!keys.size) {
+          const x = vague || N.near(text);
+          if (!x) return this.all(msg);
+          return this.note(p, p.out ? "你的次数用完了，这条没有发出去" : vague ? `「${text}」对应不上唯一的名字，请打全名。${no}` : `没有「${text}」，是不是想打「${x.cn}」？${no}`);
+        }
         if (p.out) return this.note(p, "你的次数用完了，带名字的消息不会发出去");
-        if (keys.size > 1) return this.note(p, "一次只能猜一个，这条没有发出去");
-        const [k] = keys;
-        if (k !== this.q.a.k && rest > 4) return this.all(msg);
-        this.guess(p, k, msg);
+        if (keys.size > 1) return this.note(p, `一次只能猜一个。${no}`);
+        this.guess(p, [...keys][0], msg);
       }
       guess(p, k, msg) {
         if (k === this.q.a.k) {
           p.rank = ++this.solved;
           p.sec = Math.round((Date.now() - this.t0) / 100) / 10;
-          p.gain = Math.max(1, Math.max(this.field, this.players.length) - p.rank + 1);
+          p.gain = this.set.mode === "award" ? EACH : Math.max(1, Math.max(this.field, this.players.length) - p.rank + 1);
+          p.right++;
+          if (p.rank === 1) p.first++;
           p.score += p.gain;
           p.time += p.sec;
-          this.all({ ...msg, k: "right" }, (x) => x.rank);
+          p.send({ ...msg, k: "right" });
           this.all({ t: "chat", k: "ok", id: p.id, name: p.name, rank: p.rank, sec: p.sec, gain: p.gain });
         } else {
           if (p.guessed.has(k)) return this.note(p, `${this.names[this.q.cat].by.get(k).cn} 你已经猜过了，不扣次数`);
           p.guessed.add(k);
           p.wrong++;
           this.miss++;
-          this.all({ ...msg, k: "bad", n: p.wrong });
+          p.send({ ...msg, k: "bad", n: p.wrong });
+          this.all({ t: "chat", k: "miss", id: p.id, name: p.name, c: p.c, n: p.wrong }, (x) => x !== p);
           if (this.set.tries && p.wrong >= this.set.tries) {
             p.out = true;
             this.sys(`${p.name} 的 ${this.set.tries} 次机会用完了`);
@@ -8695,20 +8810,65 @@ var require_room = __commonJS({
         clearTimeout(this.timer);
         this.phase = "reveal";
         this.until = Date.now() + REVEAL * this.wait;
+        this.tally();
         for (const p of this.players) if (!p.rank) p.time += this.set.time;
         this.sys(`答案是 ${this.q.a.cn}（${this.q.a.en}）`, "ans");
         this.push();
         this.timer = setTimeout(() => this.advance(), REVEAL * this.wait);
       }
+      tally() {
+        this.done++;
+        const ok = this.players.filter((p) => p.rank);
+        if (ok.length === 1 && Math.max(this.field, this.players.length) > 1) ok[0].solo++;
+      }
       finish() {
         clearTimeout(this.timer);
+        if (this.phase === "guess" && this.solved) this.tally();
         this.gen++;
         this.next?.then((q) => this.drop(q), () => {
         });
         this.next = null;
         this.drop(this.q);
-        this.phase = "over";
+        if (this.set.mode !== "award" || !this.done) {
+          this.phase = "over";
+          return this.push();
+        }
+        this.phase = "award";
+        this.bonus = EACH * Math.max(1, Math.round(this.done / 5));
+        this.cer = { at: -1 };
+        this.award();
+      }
+      /** 颁奖。第 0 步公布答题得分，之后每步颁一个奖并重新排名，最后进入结算 */
+      award(skip) {
+        clearTimeout(this.timer);
+        const c = this.cer;
+        do {
+          c.at++;
+          const was = Object.fromEntries(this.players.map((p) => [p.id, p.score])), a = AWARDS[c.at - 1];
+          if (c.at > AWARDS.length) {
+            this.phase = "over";
+            c.now = { key: this.game + "-end", at: c.at, kind: "end", was, bonus: this.bonus };
+            c.until = 0;
+            return this.push();
+          }
+          let ids = [], n = 0;
+          if (a) {
+            n = Math.max(0, ...this.players.map(a[1]));
+            if (n > 0) {
+              for (const p of this.players) if (a[1](p) === n) {
+                ids.push(p.id);
+                p.score += this.bonus;
+                p.aw.push(a[0]);
+              }
+            }
+          }
+          c.now = { key: this.game + "-" + c.at, at: c.at, kind: a ? a[0] : "base", was, ids, n, bonus: this.bonus };
+        } while (skip);
+        const ms = (c.now.kind === "base" ? 5e3 : c.now.ids.length ? 6800 : 3600) * this.wait;
+        c.now.total = ms;
+        c.until = Date.now() + ms;
         this.push();
+        this.timer = setTimeout(() => this.award(), ms);
       }
       allow(qid, level) {
         const q = this.q;
@@ -8736,72 +8896,99 @@ var require_names = __commonJS({
       }
       return p[b.length];
     };
+    var CHAT = /^(g+|h+|e+m*|a+|o+|w+|z{3,}|6+|233+|ok+|lol|omg|wtf|xs|cs|nb|wc|tm|md|sb|tql|yyds|xswl|(ha)+h?|(he)+h?|gg\w{0,3})$/;
     var Names = class {
       constructor(list) {
         this.by = new Map(list.map((x) => [x.k, x]));
         this.exact = /* @__PURE__ */ new Map();
         this.inside = [];
-        const add = (s, k) => {
-          const n = norm(s);
-          if (n && !this.exact.has(n)) this.exact.set(n, k);
+        this.word = /* @__PURE__ */ new Map();
+        this.py = /* @__PURE__ */ new Map();
+        const put = (m, s, k) => {
+          if (s && !m.has(s)) m.set(s, k);
         };
         for (const x of list) {
-          add(x.cn, x.k);
-          add(x.en, x.k);
+          put(this.exact, norm(x.cn), x.k);
+          put(this.exact, norm(x.en), x.k);
         }
-        for (const x of list) x.al.forEach((a) => add(a, x.k));
-        const own = /* @__PURE__ */ new Map();
-        for (const x of list) for (const a of new Set(x.py)) own.set(a, (own.get(a) || 0) + 1);
-        for (const x of list) x.py.forEach((a) => a.length >= 5 && own.get(a) === 1 && add(a, x.k));
-        for (const x of list) {
-          if (norm(x.cn).length >= 2) this.inside.push([norm(x.cn), x.k]);
-          if (norm(x.en).length >= 5) this.inside.push([norm(x.en), x.k]);
+        for (const x of list) x.al.forEach((a) => put(this.exact, norm(a), x.k));
+        for (const x of list) for (const a of new Set(x.py)) this.py.set(a, (this.py.get(a) || /* @__PURE__ */ new Set()).add(x.k));
+        for (const [a, s] of this.py) if (a.length >= 5 && s.size === 1) {
+          const k = [...s][0];
+          put(this.exact, a, k);
+          put(this.word, a, k);
+        }
+        for (const x of list) for (const s of new Set([x.cn, x.en, ...x.al].map(norm))) {
+          if (cjk(s) ? s.length >= 2 : s.length >= 5) this.inside.push([s, x.k]);
+          if (!cjk(s) && s.length >= 2) put(this.word, s, x.k);
         }
         this.inside.sort((a, b) => b[0].length - a[0].length);
+        this.one = list.flatMap((x) => [x.cn, ...x.al].map(norm).filter((s) => cjk(s) && s.length === 1).map((s) => [s, x.k, s === norm(x.cn)]));
+        this.all = list.map((x) => [x.k, [x.cn, x.en, ...x.al].map(norm), x.py.filter((s) => s.length >= 6)]);
       }
-      /** 返回 { keys: 提到的答案, rest: 除名字外还剩几个字 } */
+      /** keys：提到的答案；vague：拼音缩写对应不上唯一的名字 */
       read(text, answer) {
         let n = norm(text);
-        const e = this.exact.get(n);
-        if (e) return { keys: /* @__PURE__ */ new Set([e]), rest: 0 };
-        const keys = /* @__PURE__ */ new Set();
+        const whole = n, keys = /* @__PURE__ */ new Set(), e = this.exact.get(n);
+        let vague = false;
+        if (e) return { keys: keys.add(e) };
         for (const [s, k] of this.inside) if (n.includes(s)) {
           keys.add(k);
           n = n.split(s).join(" ");
         }
-        const a = answer && this.by.get(answer);
-        if (a && !keys.has(answer)) for (const s of [a.cn, a.en, ...a.al]) {
-          const t = norm(s);
-          if ((cjk(t) ? t.length >= 2 || s === a.cn : t.length >= 4) && n.includes(t)) {
-            keys.add(answer);
-            n = n.split(t).join(" ");
+        for (const [s, k, main2] of this.one) if (n.includes(s) && (main2 || whole.length <= 4)) {
+          keys.add(k);
+          n = n.split(s).join(" ");
+        }
+        const words = String(text).normalize("NFKC").toLowerCase().match(/[a-z0-9]+/g) || [];
+        for (const w of words) {
+          const k = this.word.get(w);
+          if (k && (w.length > 2 || words.length === 1)) keys.add(k);
+          else if (w.length >= 5 && this.py.has(w)) this.py.get(w).has(answer) ? keys.add(answer) : vague = true;
+        }
+        if (!keys.size && /^[a-z0-9]{2,}$/.test(whole) && !CHAT.test(whole)) {
+          const s = this.py.get(whole);
+          if (s) {
+            if (whole.length < 3) return { keys, vague: true };
+            if (s.has(answer)) keys.add(answer);
+            else if (s.size === 1) keys.add([...s][0]);
+            else return { keys, vague: true };
           }
         }
-        if (a && !keys.has(answer) && this.says(text, a)) keys.add(answer);
-        return { keys, rest: n.replace(/ /g, "").length };
+        return { keys, vague };
       }
-      /** 句子里夹着答案的英文缩写或拼音，例如「是am吧」「我猜difashi」「dfs」 */
-      says(text, a) {
-        const words = String(text).normalize("NFKC").toLowerCase().match(/[a-z0-9]+/g) || [], whole = norm(text);
-        const al = [a.en, ...a.al].map(norm).filter((s) => !cjk(s) && s.length >= 2);
-        if (words.some((w) => al.includes(w) && (w.length > 2 || words.length === 1) || w.length >= 5 && a.py.includes(w))) return true;
-        return whole.length >= 3 && a.py.includes(whole);
-      }
-      /** 打错一个字的答案。这种消息公开出来等于泄题，只提醒本人 */
-      near(text, answer) {
-        const a = this.by.get(answer), n = norm(text);
-        if (!a || !n || this.exact.has(n)) return false;
-        for (const s of [a.cn, a.en, ...a.al].map(norm)) {
-          if (cjk(s)) {
-            if (s.length >= 3 && dist(n, s) <= 1) return true;
+      /** 像是打错了某个名字，返回那个名字。对错都一样提示，不会透露答案 */
+      near(text) {
+        const n = norm(text);
+        let best = null, d0 = 9;
+        const hit = (k, d) => {
+          if (d < d0) {
+            d0 = d;
+            best = k;
+          }
+        };
+        if (n.length < 3 || CHAT.test(n)) return null;
+        for (const [k, L, py] of this.all) {
+          for (const s of L) if (cjk(s)) {
+            if (s.length >= 3) {
+              const d = dist(n, s);
+              if (d <= 1) hit(k, d);
+            }
             if (s.length >= 4) for (let i = 0; i + s.length <= n.length; i++) {
               let d = 0;
-              for (let j = 0; j < s.length; j++) d += n[i + j] !== s[j];
-              if (d <= 1) return true;
+              for (let j = 0; j < s.length && d < 2; j++) d += n[i + j] !== s[j];
+              if (d <= 1) hit(k, d + 0.5);
             }
-          } else if (s.length >= 5 && dist(n, s) <= (s.length >= 9 ? 2 : 1)) return true;
+          } else if (s.length >= 5) {
+            const d = dist(n, s);
+            if (d <= (s.length >= 9 ? 2 : 1)) hit(k, d);
+          }
+          for (const s of py) {
+            const d = dist(n, s);
+            if (d <= 1) hit(k, d + 0.5);
+          }
         }
-        return a.py.some((s) => s.length >= 6 && dist(n, s) <= 1);
+        return best && this.by.get(best);
       }
     };
     module2.exports = { Names, norm };
@@ -8924,9 +9111,8 @@ var require_net = __commonJS({
 });
 
 // src/server.js
-var { isMainThread } = require("worker_threads");
-var { Pics } = require_pics();
-if (isMainThread) main();
+var { Pics, isPics } = require_pics();
+if (!isPics) main();
 function main() {
   if (+process.versions.node.split(".")[0] < 18) {
     console.error("Node.js 版本太旧，请到 nodejs.org 安装最新版。");
@@ -8958,7 +9144,6 @@ function main() {
       if (q.method !== "GET" && q.method !== "HEAD") return send(r, 405, "text/plain", "no");
       if (u === "/" || u === "/index.html") return send(r, 200, "text/html; charset=utf-8", fs.readFileSync(html), { "cache-control": "no-cache" });
       if (u === "/font.woff2") return send(r, 200, "font/woff2", fs.readFileSync(path.join(DIR, "font.woff2")), { "cache-control": "max-age=604800" });
-      if (u === "/sr.js" || u === "/sr.bin") return send(r, 200, u === "/sr.js" ? "text/javascript" : "application/octet-stream", fs.readFileSync(path.join(DIR, u.slice(1))), { "cache-control": "max-age=604800" });
       if (u === "/names.json") return send(r, 200, "application/json; charset=utf-8", list, { "cache-control": "no-cache" });
       if (m = u.match(/^\/pic\/([0-9a-f]{20})\/(full|\d{1,2})\.jpg$/)) {
         const lv = m[2] === "full" ? "full" : +m[2];
@@ -9014,7 +9199,7 @@ function main() {
         return;
       }
       if (m.t === "create") {
-        if (rooms.size >= 200) return out({ t: "err", msg: "房间太多了，稍后再试" });
+        if (rooms.size >= 20) return out({ t: "err", msg: "房间太多了，稍后再试" });
         const c = code(), rm = new Room(c, { pack, names, pics, onEmpty: () => rooms.delete(c), wait: +process.env.GZKD_WAIT || 1 });
         rooms.set(c, rm);
         const p = rm.add(m.name, () => {
@@ -9080,6 +9265,7 @@ function main() {
   srv.listen(port);
   const bye = () => {
     net?.kill();
+    pics.stop();
     process.exit(0);
   };
   process.on("SIGINT", bye);
