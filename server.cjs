@@ -4940,18 +4940,20 @@ var require_pics = __commonJS({
       let count = 0;
       const jobs = {
         async load({ id, urls, kind, hex, f0, step, way = "crop", d = 2 }) {
-          const g = open(await get(urls), hex);
+          const raw = await get(urls), g = open(raw, hex);
           if (Math.max(g.width, g.height) < 60) throw new Error("图片太小，看不清");
           const m = flatten(kind === "mark" ? card(g) : master(g, kind), kind), levels = way === "crop" ? pick(m, f0, step) : plan(m, way, d, kind === "mark" ? "logo" : kind), k = pack(m);
           if (way === "shadow") k.alpha = m.alpha;
-          keep.set(id, { m: k, levels, way, enc: /* @__PURE__ */ new Map() });
+          if (SORT(raw) === "jpg" && !/^@/.test(urls[0]) && g.width === m.w && g.height === m.h && !k.alpha && raw.length < 4e5) k.raw = raw;
+          keep.set(id, { m: k, levels, way });
           return { w: m.w, h: m.h, levels: levels.map(({ f, x, y, w, h }) => ({ f, x, y, w, h })) };
         },
         pic({ id, level }) {
           const k = keep.get(id);
           if (!k) throw new Error("没有这张图");
-          let b = k.enc.get(level);
-          if (!b) {
+          let b;
+          if (level === "full" && k.m.raw) return k.m.raw;
+          {
             const { m, way } = k, full = level === "full";
             let d, w, h, png = false;
             if (full || way === "crop") {
@@ -4973,13 +4975,6 @@ var require_pics = __commonJS({
                 h = H;
               }
               b = jpeg.encode({ data: d, width: w, height: h }, full ? 90 : 95).data;
-            }
-            k.enc.set(level, b);
-            if (k.enc.size > 4) {
-              for (const l of k.enc.keys()) if (l !== "full" && l !== level) {
-                k.enc.delete(l);
-                break;
-              }
             }
           }
           return b;
@@ -5012,6 +5007,7 @@ var require_pics = __commonJS({
         }
         this.n = 0;
         this.wait = /* @__PURE__ */ new Map();
+        this.hot = /* @__PURE__ */ new Map();
         this.boot = () => {
           const w = this.w = fork(file, [], {
             serialization: "advanced",
@@ -5025,6 +5021,10 @@ var require_pics = __commonJS({
           });
           w.on("error", () => {
           });
+          try {
+            require("os").setPriority(w.pid, 10);
+          } catch {
+          }
           w.on("exit", () => {
             if (this.off) return;
             console.error("图片进程退出，正在重启");
@@ -5058,10 +5058,32 @@ var require_pics = __commonJS({
       load(a) {
         return this.call("load", a);
       }
-      async pic(id, level) {
-        return Buffer.from(await this.call("pic", { id, level }));
+      /** 压好的图留在主进程里：谁来要都马上给，不用排在下一题的后面等。每张图留完整图和最近 5 档 */
+      pic(id, level) {
+        let m = this.hot.get(id);
+        if (!m) this.hot.set(id, m = /* @__PURE__ */ new Map());
+        const old = m.get(level);
+        if (old) return old.p;
+        const e = { b: null, p: null };
+        m.set(level, e);
+        e.p = this.call("pic", { id, level }).then((r) => {
+          e.b = Buffer.allocUnsafeSlow(r.byteLength);
+          e.b.set(r);
+          const L = [...m.keys()].filter((l) => l !== "full");
+          if (L.length > 5) m.delete(L[0]);
+          return e.b;
+        }, (x) => {
+          m.delete(level);
+          throw x;
+        });
+        return e.p;
+      }
+      /** 已经压好的图，没有就是 null */
+      has(id, level) {
+        return this.hot.get(id)?.get(level)?.b || null;
       }
       free(id) {
+        this.hot.delete(id);
         this.call("free", { id }).catch(() => {
         });
       }
@@ -9006,6 +9028,10 @@ var require_room = __commonJS({
         this.beat = BEAT;
         this.show = REVEAL;
         this.due = 0;
+        this.salt = crypto.randomBytes(32);
+        this.soon = null;
+        this.mark = "";
+        this.heat = null;
       }
       /* ---- 进出 ---- */
       add(name, send, { av, vow } = {}) {
@@ -9040,6 +9066,12 @@ var require_room = __commonJS({
         clearTimeout(this.dead);
         if (!this.p(this.host)?.on) this.host = p.id;
         this.push();
+        this.greet(p);
+      }
+      /** 刚进来的人，把已经备好的第一题也发给他 */
+      greet(p) {
+        const q = this.soon;
+        if (q && this.pics.has(q.id, 0)) p.send({ t: "pre", pic: `pic/${q.id}/0.jpg`, url: `seal/${q.id}/0` });
       }
       off(p) {
         p.on = false;
@@ -9103,11 +9135,10 @@ var require_room = __commonJS({
       destroy() {
         clearTimeout(this.timer);
         clearTimeout(this.bite);
+        clearTimeout(this.heat);
         this.gen++;
         this.drop(this.q);
-        this.next?.then((q) => this.drop(q), () => {
-        });
-        this.next = null;
+        this.shelve();
         for (const id2 of [...this.packs.keys()]) this.toss(id2);
         this.onEmpty?.();
       }
@@ -9148,6 +9179,7 @@ var require_room = __commonJS({
             level: this.level,
             prev: this.prev,
             pic: z && live ? null : `pic/${q.id}/${show ? "full" : this.level}.jpg`,
+            key: z && live ? "" : this.key(q.id, show ? "full" : this.level).toString("base64"),
             r: this.rel(show),
             f: q.levels[this.level].f,
             W: q.w,
@@ -9164,6 +9196,70 @@ var require_room = __commonJS({
       }
       push() {
         for (const p of this.players) if (p.on) p.send(this.view(p));
+        if (this.phase === "lobby") this.warm();
+      }
+      /* ---- 提前送图 ----
+         图片压好就先加密发给大家，轮到它出场时再给钥匙。所有人同时看到，不用等下载，也没法提前偷看 */
+      key(qid, level) {
+        return crypto.createHmac("sha256", this.salt).update(qid + "/" + level).digest();
+      }
+      tell(q, level) {
+        return this.pics.pic(q.id, level).then(() => {
+          if (this.q === q || this.soon === q) this.all({ t: "pre", pic: `pic/${q.id}/${level}.jpg`, url: `seal/${q.id}/${level}` });
+        }).catch(() => {
+        });
+      }
+      /** 加密后的图。还没轮到的也能下载，但是没有钥匙打不开 */
+      seal(qid, level) {
+        if (![this.q, this.soon].some((q) => q?.id === qid)) return null;
+        const b = this.pics.has(qid, level);
+        if (!b) return null;
+        const c = crypto.createCipheriv("aes-256-ctr", this.key(qid, level), Buffer.alloc(16));
+        return Buffer.concat([c.update(b), c.final()]);
+      }
+      /** 准备下一题。备好以后先把第一张图发出去 */
+      ahead() {
+        const n = this.next = this.prep();
+        n.then((q) => {
+          if (this.next === n) {
+            this.soon = q;
+            this.tell(q, 0);
+          }
+        }, () => {
+        });
+        return n;
+      }
+      recipe() {
+        const s = this.set;
+        return JSON.stringify([s.banks, s.looks, s.ways, s.level, s.grow]);
+      }
+      shelve() {
+        const n = this.next;
+        this.next = this.soon = null;
+        this.mark = "";
+        n?.then((q) => {
+          if (q.tag) this.used.delete(q.tag);
+          this.drop(q);
+        }, () => {
+        });
+      }
+      /** 大家都准备好了，就在房间里先把第一题备好，点开始不用等 */
+      warm() {
+        if (this.next && this.mark === this.recipe()) return;
+        clearTimeout(this.heat);
+        this.heat = setTimeout(() => {
+          if (this.phase !== "lobby" || this.waiting().length || !this.players.some((p) => p.on) || this.next && this.mark === this.recipe()) return;
+          this.shelve();
+          this.mark = this.recipe();
+          const n = this.ahead();
+          n.catch(() => {
+            if (this.next === n) {
+              this.next = null;
+              this.mark = "";
+            }
+          });
+        }, 1200 * this.wait);
+        this.heat.unref?.();
       }
       all(m, f = () => true) {
         for (const p of this.players) if (p.on && f(p)) p.send(m);
@@ -9308,7 +9404,7 @@ var require_room = __commonJS({
         }
         const a = any(free);
         this.used.add(tag(a));
-        const q = { a, d, way: "crop", f0: LEVELS[s.level], skin: "", of: "", bank: mo ? bank : "dota" };
+        const q = { a, d, tag: tag(a), way: "crop", f0: LEVELS[s.level], skin: "", of: "", bank: mo ? bank : "dota" };
         if (mo) {
           const [u, t = "", hex = ""] = any(a.p), c = u[0];
           Object.assign(q, { cat: bank, kind: c === "@" ? t : mo.kind, urls: SRC[c](u.slice(1)), hex, skin: bank === "lol" ? t : "", of: bank === "csskin" ? t : "" });
@@ -9372,13 +9468,13 @@ var require_room = __commonJS({
         clearTimeout(this.timer);
         this.due = 0;
         if (!this.players.some((p) => p.on)) return;
+        clearTimeout(this.heat);
+        if (this.mark !== this.recipe()) this.shelve();
+        this.mark = this.recipe();
         this.phase = "loading";
         this.purge();
         this.gen++;
         this.round = 0;
-        this.next?.then((q) => this.drop(q), () => {
-        });
-        this.next = null;
         this.crown = null;
         for (const p of this.players) p.line = p.vow || any(VOWS);
         this.done = 0;
@@ -9414,9 +9510,9 @@ var require_room = __commonJS({
         let q;
         try {
           q = await (this.next || this.prep());
-          this.next = null;
+          this.next = this.soon = null;
         } catch {
-          this.next = null;
+          this.next = this.soon = null;
           if (gen !== this.gen) return;
           this.phase = "lobby";
           this.round = 0;
@@ -9441,17 +9537,10 @@ var require_room = __commonJS({
         this.sched();
         this.sys(`第 ${this.round} 题：猜${WHAT[q.cat] || this.extra(q.cat)?.what || "图"}`, "sep");
         this.push();
-        if (q.levels[1] && (q.way !== "crop" || this.set.grow === "five")) this.pics.pic(q.id, 1).catch(() => {
+        this.tell(q, "full");
+        if (q.levels[1] && (q.way !== "crop" || this.set.grow === "five")) this.tell(q, 1);
+        if (this.rosh || this.round < this.set.rounds) this.ahead().catch(() => {
         });
-        setTimeout(() => {
-          if (this.q === q) this.pics.pic(q.id, "full").catch(() => {
-          });
-        }, 1500).unref?.();
-        if (this.rosh || this.round < this.set.rounds) {
-          this.next = this.prep();
-          this.next.catch(() => {
-          });
-        }
       }
       /* ---- 计时 ---- */
       now() {
@@ -9489,8 +9578,7 @@ var require_room = __commonJS({
         if (lv <= this.level) return false;
         this.prev = this.level;
         this.level = lv;
-        if (q.levels[lv + 1]) this.pics.pic(q.id, lv + 1).catch(() => {
-        });
+        if (q.levels[lv + 1]) this.tell(q, lv + 1);
         return true;
       }
       /** 暂停：计时停住，图片遮住，不能作答。公布答案时也能暂停，这时不遮图 */
@@ -9666,8 +9754,7 @@ var require_room = __commonJS({
           this.prev = this.level;
           this.level = lv;
           this.sys(`还在猜的人都错满 ${lv * STEP} 次，画面多显示一点`, "zoom");
-          if (this.q.levels[lv + 1]) this.pics.pic(this.q.id, lv + 1).catch(() => {
-          });
+          if (this.q.levels[lv + 1]) this.tell(this.q, lv + 1);
         }
       }
       async creep() {
@@ -10274,7 +10361,6 @@ function main() {
     }
   }
   const brief = (k) => ({ id: k.id, n: k.n, by: k.by, d: k.d, count: k.items.length, pics: k.pics });
-  const html = path.join(DIR, "index.html");
   let net = null, gate = Promise.resolve();
   const sweep = (() => {
     try {
@@ -10290,6 +10376,32 @@ function main() {
     r.writeHead(code2, { "content-type": type, "x-content-type-options": "nosniff", ...h });
     r.end(body);
   };
+  const zlib = require("zlib"), asset = (type, body, cc) => {
+    body = Buffer.from(body);
+    const e = { type, body, cc, tag: '"' + crypto.createHash("sha1").update(body).digest("hex").slice(0, 16) + '"' };
+    if (/text|json/.test(type) && body.length > 1400) zlib.gzip(body, { level: 8 }, (x, b) => {
+      if (!x) e.gzip = b;
+    });
+    return e;
+  }, give = (q, r, e) => {
+    const h = { "cache-control": e.cc, etag: e.tag, vary: "accept-encoding" };
+    if (String(q.headers["if-none-match"] || "").includes(e.tag.slice(1, -1))) {
+      r.writeHead(304, h);
+      return r.end();
+    }
+    const a = String(q.headers["accept-encoding"] || ""), z = e.gzip && /\bgzip\b/.test(a);
+    if (z) h["content-encoding"] = "gzip";
+    send(r, 200, e.type, z ? e.gzip : e.body, h);
+  }, disk = {}, file = (n, type, cc) => {
+    const f = path.join(DIR, n), t = fs.statSync(f).mtimeMs;
+    if (disk[n]?.t !== t) disk[n] = { t, e: asset(type, fs.readFileSync(f), cc) };
+    return disk[n].e;
+  };
+  const KEEP = "public, max-age=31536000, immutable", page = () => file("index.html", "text/html; charset=utf-8", "no-cache"), book = asset("application/json; charset=utf-8", list, "no-cache");
+  try {
+    page();
+  } catch {
+  }
   const srv = http.createServer(async (q, r) => {
     const u = new URL(q.url, "http://x").pathname;
     let m;
@@ -10364,14 +10476,21 @@ function main() {
         }
       }
       if (q.method !== "GET" && q.method !== "HEAD") return send(r, 405, "text/plain", "no");
-      if (u === "/" || u === "/index.html") return send(r, 200, "text/html; charset=utf-8", fs.readFileSync(html), { "cache-control": "no-cache" });
-      if (u === "/hero.webp") return send(r, 200, "image/webp", fs.readFileSync(path.join(DIR, "hero.webp")), { "cache-control": "max-age=604800" });
-      if (u === "/font.woff2") return send(r, 200, "font/woff2", fs.readFileSync(path.join(DIR, "font.woff2")), { "cache-control": "max-age=604800" });
-      if (u === "/names.json") return send(r, 200, "application/json; charset=utf-8", list, { "cache-control": "no-cache" });
+      if (u === "/" || u === "/index.html") return give(q, r, page());
+      if (u === "/hero.webp") return give(q, r, file("hero.webp", "image/webp", KEEP));
+      if (u === "/font.woff2") return give(q, r, file("font.woff2", "font/woff2", KEEP));
+      if (u === "/names.json") return give(q, r, book);
       if (u === "/workshop.json") return send(r, 200, "application/json; charset=utf-8", JSON.stringify([...shelf.values()].map(brief)), { "cache-control": "no-cache" });
       if (m = u.match(/^\/book\/([A-Z0-9]{4})\/((?:ws|st)_[0-9a-f]{10})\.json$/)) {
         const k = rooms.get(m[1])?.packs.get(m[2]) || shelf.get(m[2]);
         return k ? send(r, 200, "application/json; charset=utf-8", JSON.stringify(slim(k.items)), { "cache-control": "private, max-age=3600" }) : send(r, 404, "text/plain", "no");
+      }
+      if (m = u.match(/^\/seal\/([0-9a-f]{20})\/(full|\d{1,2})$/)) {
+        for (const room of rooms.values()) {
+          const b = room.seal(m[1], m[2] === "full" ? "full" : +m[2]);
+          if (b) return send(r, 200, "application/octet-stream", b, { "cache-control": "private, max-age=900" });
+        }
+        return send(r, 404, "text/plain", "no");
       }
       if (m = u.match(/^\/pic\/([0-9a-f]{20})\/(full|\d{1,2})\.jpg$/)) {
         const lv = m[2] === "full" ? "full" : +m[2];
@@ -10457,6 +10576,7 @@ function main() {
         sit(rm, p);
         p.send = out;
         rm.push();
+        rm.greet(p);
       }
     });
     ws.on("close", () => {
