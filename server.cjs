@@ -4922,7 +4922,7 @@ var require_pics = __commonJS({
           }
           try {
             const real = process.env.PIC_PROXY ? process.env.PIC_PROXY + encodeURIComponent(u) : u;
-            const r = await fetch(real, { signal: AbortSignal.timeout(15e3), headers: { "user-agent": "kejianyiban/1.13 (picture guessing party game)" } });
+            const r = await fetch(real, { signal: AbortSignal.timeout(15e3), headers: { "user-agent": "kejianyiban/1.14 (picture guessing party game)" } });
             const b = Buffer.from(await r.arrayBuffer());
             if (!r.ok || !SORT(b)) throw new Error(`${r.status} 不是图片`);
             if (file) try {
@@ -10365,6 +10365,7 @@ function main() {
       }
       if (q.method !== "GET" && q.method !== "HEAD") return send(r, 405, "text/plain", "no");
       if (u === "/" || u === "/index.html") return send(r, 200, "text/html; charset=utf-8", fs.readFileSync(html), { "cache-control": "no-cache" });
+      if (u === "/hero.webp") return send(r, 200, "image/webp", fs.readFileSync(path.join(DIR, "hero.webp")), { "cache-control": "max-age=604800" });
       if (u === "/font.woff2") return send(r, 200, "font/woff2", fs.readFileSync(path.join(DIR, "font.woff2")), { "cache-control": "max-age=604800" });
       if (u === "/names.json") return send(r, 200, "application/json; charset=utf-8", list, { "cache-control": "no-cache" });
       if (u === "/workshop.json") return send(r, 200, "application/json; charset=utf-8", JSON.stringify([...shelf.values()].map(brief)), { "cache-control": "no-cache" });
