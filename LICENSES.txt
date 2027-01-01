@@ -87,5 +87,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - 英雄联盟 Data Dragon，https://developer.riotgames.com/docs/lol#data-dragon
 - flagcdn（国旗），https://flagcdn.com
 
+4. 背景音乐（bgm-*.mp3）由项目方提供，原文件信息显示用 Suno 生成。能不能用于商业用途，以项目方自己的 Suno 账号条款为准。
+
 以上许可只涉及文件本身。所有品牌名称和标志仍是各自所有者的商标，游戏名称和图片归各自的公司所有。
 本游戏没有得到 Riot Games、Valve 或任何品牌的认可，也不代表它们的观点。

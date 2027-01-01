@@ -10478,6 +10478,21 @@ function main() {
       if (q.method !== "GET" && q.method !== "HEAD") return send(r, 405, "text/plain", "no");
       if (u === "/" || u === "/index.html") return give(q, r, page());
       if (u === "/hero.webp") return give(q, r, file("hero.webp", "image/webp", KEEP));
+      if (/^\/bgm-[a-z]+\.mp3$/.test(u)) {
+        const f = path.join(DIR, u.slice(1));
+        let n;
+        try {
+          n = fs.statSync(f).size;
+        } catch {
+          return send(r, 404, "text/plain", "no");
+        }
+        r.writeHead(200, { "content-type": "audio/mpeg", "content-length": n, "cache-control": KEEP });
+        if (q.method === "HEAD") return r.end();
+        const s = fs.createReadStream(f);
+        s.on("error", () => r.destroy());
+        r.on("close", () => s.destroy());
+        return s.pipe(r);
+      }
       if (u === "/font.woff2") return give(q, r, file("font.woff2", "font/woff2", KEEP));
       if (u === "/names.json") return give(q, r, book);
       if (u === "/workshop.json") return send(r, 200, "application/json; charset=utf-8", JSON.stringify([...shelf.values()].map(brief)), { "cache-control": "no-cache" });
