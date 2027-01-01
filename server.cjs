@@ -4341,7 +4341,7 @@ var require_pics = __commonJS({
     function master(png, kind) {
       let { data, width: w, height: h } = png;
       if (kind === "skin") return { data, w, h: Math.round(w * 9 / 16), nh: h };
-      if (kind === "item") return { data, w, h, nh: h };
+      if (kind === "icon") return { data, w, h, nh: h };
       let x0 = w, y0 = h, x1 = 0, y1 = 0;
       for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if (data[(y * w + x) * 4 + 3] > 90) {
         if (x < x0) x0 = x;
@@ -4354,7 +4354,7 @@ var require_pics = __commonJS({
         x1 = w - 1;
         y1 = h - 1;
       }
-      if (kind === "set") {
+      if (kind === "set" || kind === "logo") {
         const add = Math.min(w, Math.round((y1 - y0 + 1) * 0.62)) - (x1 - x0 + 1);
         if (add > 0) {
           x0 = Math.max(0, Math.min(x0 - (add >> 1), w - (x1 - x0 + 1) - add));
@@ -4364,15 +4364,26 @@ var require_pics = __commonJS({
       const cw = x1 - x0 + 1, ch = y1 - y0 + 1, k = Math.min(1, 1800 / Math.max(cw, ch)), W = Math.round(cw * k), H = Math.round(ch * k);
       return { data: resize(crop(data, w, x0, y0, cw, ch), cw, ch, W, H), w: W, h: H, nh: H };
     }
-    function flatten(m) {
+    function flatten(m, kind) {
       const d = m.data, cover = new Uint8Array(m.w * m.nh);
+      let base = [52, 74, 80, 30];
+      if (kind === "logo") {
+        let s = 0, n = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) {
+          s += d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
+          n++;
+        }
+        if (n && s / n < 105) base = [206, 216, 211, 24];
+      }
+      m.alpha = new Uint8Array(m.w * m.nh);
       for (let i = 0, p = 0; i < d.length; i += 4, p++) {
         const a = d[i + 3] / 255, y = (p / m.w | 0) / m.nh;
         cover[p] = a > 0.5 ? 1 : 0;
+        m.alpha[p] = d[i + 3];
         if (a < 1) {
-          d[i] = d[i] * a + (52 - 22 * y) * (1 - a);
-          d[i + 1] = d[i + 1] * a + (74 - 30 * y) * (1 - a);
-          d[i + 2] = d[i + 2] * a + (80 - 30 * y) * (1 - a);
+          d[i] = d[i] * a + (base[0] - 22 * y) * (1 - a);
+          d[i + 1] = d[i + 1] * a + (base[1] - base[3] * y) * (1 - a);
+          d[i + 2] = d[i + 2] * a + (base[2] - base[3] * y) * (1 - a);
           d[i + 3] = 255;
         }
       }
@@ -4394,10 +4405,10 @@ var require_pics = __commonJS({
       return [Math.max(4, Math.round(w)), Math.max(4, Math.round(h))];
     };
     function look(m, x, y, w, h) {
-      const N = 26, sy = m.nh / m.h;
+      const N2 = 26, sy = m.nh / m.h;
       let s = 0, s2 = 0, e = 0, cov = 0, prev = 0;
-      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-        const p = ((y + (j + 0.5) * h / N) * sy | 0) * m.w + (x + (i + 0.5) * w / N | 0), q = p * 4;
+      for (let j = 0; j < N2; j++) for (let i = 0; i < N2; i++) {
+        const p = ((y + (j + 0.5) * h / N2) * sy | 0) * m.w + (x + (i + 0.5) * w / N2 | 0), q = p * 4;
         const l = m.data[q] * 0.3 + m.data[q + 1] * 0.59 + m.data[q + 2] * 0.11;
         s += l;
         s2 += l * l;
@@ -4405,23 +4416,170 @@ var require_pics = __commonJS({
         prev = l;
         cov += m.cover ? m.cover[p] : 1;
       }
-      const n = N * N, mean = s / n;
-      return { mean, detail: Math.sqrt(Math.max(0, s2 / n - mean * mean)) + e / n, cover: cov / n };
+      const n = N2 * N2, mean2 = s / n;
+      return { mean: mean2, detail: Math.sqrt(Math.max(0, s2 / n - mean2 * mean2)) + e / n, cover: cov / n };
     }
-    function pick(m, f0, step = 0.1, rnd = Math.random) {
-      const [w, h] = sizeOf(m.w, m.h, f0, f0), all = [];
+    function nest(m, F, rnd = Math.random) {
+      const f0 = F[0], [w, h] = sizeOf(m.w, m.h, f0, f0), all = [];
       for (let i = 0; i < 48; i++) {
         const x = Math.floor(rnd() * (m.w - w + 1)), y = Math.floor(rnd() * (m.h - h + 1)), v = look(m, x, y, w, h);
         all.push({ x, y, ...v, s: v.detail * (v.mean < 24 ? 0.35 : 1) * (v.cover < 0.55 ? v.cover * 0.6 : 1) });
       }
       all.sort((a, b) => b.s - a.s);
       const c = all[Math.floor(rnd() * 20)];
-      const cx = c.x + w / 2, cy = c.y + h / 2, out = [];
+      const cx = c.x + w / 2, cy = c.y + h / 2;
+      return F.map((f) => {
+        const [W, H] = sizeOf(m.w, m.h, f, f0);
+        return { f, w: W, h: H, x: Math.max(0, Math.min(m.w - W, Math.round(cx - W / 2))), y: Math.max(0, Math.min(m.h - H, Math.round(cy - H / 2))) };
+      });
+    }
+    function pick(m, f0, step = 0.1, rnd = Math.random) {
+      const F = [];
       for (let k = 0; ; k++) {
-        const f = Math.min(1, f0 + step * k), [W, H] = sizeOf(m.w, m.h, f, f0);
-        out.push({ f, w: W, h: H, x: Math.max(0, Math.min(m.w - W, Math.round(cx - W / 2))), y: Math.max(0, Math.min(m.h - H, Math.round(cy - H / 2))) });
-        if (f >= 0.999) return out;
+        const f = Math.min(1, f0 + step * k);
+        F.push(f);
+        if (f >= 0.999) break;
       }
+      return nest(m, F, rnd);
+    }
+    var N = 6;
+    var WAYS = {
+      pixel: [28, 19, 14, 10, 8, 6],
+      // 像素化：长边一开始有几格
+      low: [30, 21, 15, 11, 8.5, 6.5],
+      // 低分辨率：长边一开始有几个像素
+      mosaic: [0.3, 0.16, 0.08, 0.05, 0.03, 0.02],
+      // 马赛克：一开始有多少格是清楚的
+      gray: [1, 0.16, 0.09, 0.055, 0.04, 0.02],
+      // 黑白化：一开始露出多少
+      invert: [1, 0.2, 0.12, 0.07, 0.05, 0.025],
+      // 色彩反转：一开始露出多少
+      spin: [1, 0.4, 0.2, 0.13, 0.09, 0.05],
+      // 局部旋转：露出多少，切成小块各转各的
+      shadow: [0, 0, 0, 0, 0, 0]
+      // 剪影：只看轮廓，之后慢慢亮起来
+    };
+    var ROWS = [2, 3, 3, 4, 4, 5];
+    var LIT = [0, 0, 0.07, 0.15, 0.26, 0.4];
+    var SAT = [0, 0, 0.12, 0.3, 0.55, 1];
+    var DENSE = { skin: 1.9, set: 1.4, art: 1.4 };
+    function plan(m, way, d, kind, rnd = Math.random) {
+      const v = WAYS[way][d], all = { f: 1, x: 0, y: 0, w: m.w, h: m.h }, K = Array.from({ length: N }, (_, k) => k);
+      if (way === "pixel" || way === "low") return K.map((k) => ({ ...all, n: Math.min(Math.max(m.w, m.h), Math.round(v * (DENSE[kind] || 1) * 1.33 ** k)) }));
+      if (way === "shadow") return K.map((k) => ({ ...all, lit: LIT[k] }));
+      if (way === "mosaic") {
+        const long = kind === "icon" ? 8 : kind === "skin" ? 16 : 12, cell = Math.max(m.w, m.h) / long, nx = Math.max(1, Math.round(m.w / cell)), ny = Math.max(1, Math.round(m.h / cell));
+        const T = [];
+        for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+          const c = look(m, i * m.w / nx, j * m.h / ny, m.w / nx, m.h / ny);
+          T.push([j * nx + i, c.detail * (c.cover < 0.4 ? 0.2 : 1) * (0.15 + rnd())]);
+        }
+        const ord = T.sort((a, b) => b[1] - a[1]).map((t) => t[0]);
+        return K.map((k) => ({ ...all, nx, ny, open: ord.slice(0, Math.max(1, Math.round(ord.length * (v + (0.72 - v) * (k / 5) ** 1.3)))) }));
+      }
+      if (way === "spin") {
+        const r = nest(m, [v], rnd)[0], n = ROWS[d], t = Math.floor(Math.min(r.w, r.h) / n), nx = Math.floor(r.w / t), ny = Math.floor(r.h / t), R = { f: nx * ny * t * t / (m.w * m.h), x: r.x, y: r.y, w: nx * t, h: ny * t };
+        const turn = Array.from({ length: nx * ny }, () => 1 + Math.floor(rnd() * 3)), ord = turn.map((_, i) => [rnd(), i]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+        return K.map((k) => {
+          const q = [...turn];
+          for (const i of ord.slice(0, Math.round(ord.length * k * 0.18))) q[i] = 0;
+          return { ...R, nx, ny, turn: q };
+        });
+      }
+      const top = Math.min(1, v * 3 + 0.22);
+      return nest(m, K.map((k) => v + (top - v) * k / 5), rnd).map((r, k) => way === "gray" ? { ...r, sat: SAT[k] } : { ...r, inv: k < 5 });
+    }
+    var mean = (m, x0, y0, x1, y1) => {
+      let a = 0, b = 0, c = 0, n = 0;
+      x0 |= 0;
+      y0 |= 0;
+      x1 = Math.max(x0 + 1, Math.min(m.w, Math.round(x1)));
+      y1 = Math.max(y0 + 1, Math.min(m.nh, Math.round(y1)));
+      const st = Math.max(1, Math.floor((x1 - x0) / 24));
+      for (let y = y0; y < y1; y += st) for (let x = x0; x < x1; x += st) {
+        const i = (y * m.w + x) * 3;
+        a += m.rgb[i];
+        b += m.rgb[i + 1];
+        c += m.rgb[i + 2];
+        n++;
+      }
+      return [a / n, b / n, c / n];
+    };
+    function paint(m, way, L) {
+      const sy = m.nh / m.h;
+      if (way === "pixel" || way === "low") {
+        const long = Math.max(m.w, m.h), nx = Math.max(2, Math.round(m.w / long * L.n)), ny = Math.max(2, Math.round(m.h / long * L.n)), g = Buffer.alloc(nx * ny * 4);
+        for (let j = 0, q = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+          const c = mean(m, i * m.w / nx, j * m.nh / ny, (i + 1) * m.w / nx, (j + 1) * m.nh / ny);
+          for (const v of c) g[q++] = way === "pixel" ? Math.round(v / 17) * 17 : v;
+          g[q++] = 255;
+        }
+        if (way === "pixel") {
+          const k2 = Math.max(1, Math.ceil(760 / Math.max(nx, ny))), W2 = nx * k2, H2 = ny * k2, o = Buffer.allocUnsafeSlow(W2 * H2 * 4);
+          for (let y = 0, q = 0; y < H2; y++) for (let x = 0; x < W2; x++, q += 4) g.copy(o, q, ((y / k2 | 0) * nx + (x / k2 | 0)) * 4, ((y / k2 | 0) * nx + (x / k2 | 0)) * 4 + 4);
+          return { d: o, w: W2, h: H2, png: true };
+        }
+        const k = Math.max(1, 560 / Math.max(nx, ny));
+        return { ...spline(g, nx, ny, Math.round(nx * k), Math.round(ny * k)) };
+      }
+      const y0 = Math.round(L.y * sy), W = L.w, H0 = Math.max(4, Math.min(m.nh - y0, Math.round(L.h * sy)));
+      let d = cut(m, L.x, y0, W, H0), H = H0;
+      if (way === "gray") for (let i = 0; i < d.length; i += 4) {
+        const g = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
+        for (let c = 0; c < 3; c++) d[i + c] = g + (d[i + c] - g) * L.sat;
+      }
+      else if (way === "invert") {
+        if (L.inv) for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) d[i + c] = 255 - d[i + c];
+      } else if (way === "shadow") for (let p = 0, i = 0; i < d.length; i += 4, p++) {
+        const a = m.alpha[p] / 255, t = (p / W | 0) / H, bg = [150 - 50 * t, 178 - 52 * t, 170 - 50 * t];
+        for (let c = 0; c < 3; c++) d[i + c] = bg[c] * (1 - a) + (12 + d[i + c] * L.lit) * a;
+      }
+      else if (way === "mosaic") {
+        const open = new Set(L.open);
+        for (let j = 0; j < L.ny; j++) for (let i = 0; i < L.nx; i++) if (!open.has(j * L.nx + i)) {
+          const a = Math.round(i * W / L.nx), b = Math.round((i + 1) * W / L.nx), t = Math.round(j * H / L.ny), u = Math.round((j + 1) * H / L.ny), c = mean(m, a, t, b, u);
+          for (let y = t; y < u; y++) for (let x = a; x < b; x++) {
+            const q = (y * W + x) * 4;
+            d[q] = c[0];
+            d[q + 1] = c[1];
+            d[q + 2] = c[2];
+          }
+        }
+      } else if (way === "spin") {
+        if (Math.abs(sy - 1) > 0.01) {
+          d = resize(d, W, H, W, L.h);
+          H = L.h;
+        }
+        const t = W / L.nx, o = Buffer.allocUnsafeSlow(W * H * 4);
+        for (let j = 0; j < L.ny; j++) for (let i = 0; i < L.nx; i++) {
+          const r = L.turn[j * L.nx + i];
+          for (let y = 0; y < t; y++) for (let x = 0; x < t; x++) {
+            const [u, v] = r === 1 ? [y, t - 1 - x] : r === 2 ? [t - 1 - x, t - 1 - y] : r === 3 ? [t - 1 - y, x] : [x, y];
+            const q = ((j * t + y) * W + i * t + x) * 4, f = ((j * t + v) * W + i * t + u) * 4;
+            o.writeUInt32LE(d.readUInt32LE(f), q);
+          }
+        }
+        d = o;
+      }
+      return { d, w: W, h: H };
+    }
+    function spline(src, w, h, W, H) {
+      const tab = (n, M) => Array.from({ length: M }, (_, i) => {
+        const c = (i + 0.5) * n / M - 0.5, b = Math.floor(c), t = c - b, k = [(1 - t) ** 3 / 6, (3 * t ** 3 - 6 * t * t + 4) / 6, (-3 * t ** 3 + 3 * t * t + 3 * t + 1) / 6, t ** 3 / 6];
+        return k.map((v, j) => [Math.max(0, Math.min(n - 1, b - 1 + j)), v]);
+      });
+      const X = tab(w, W), Y = tab(h, H), tmp = new Float32Array(W * h * 3), d = Buffer.allocUnsafeSlow(W * H * 4);
+      for (let y = 0; y < h; y++) for (let x = 0; x < W; x++) for (const [i, v] of X[x]) for (let c = 0; c < 3; c++) tmp[(y * W + x) * 3 + c] += src[(y * w + i) * 4 + c] * v;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const q = (y * W + x) * 4;
+        for (let c = 0; c < 3; c++) {
+          let s = 0;
+          for (const [j, v] of Y[y]) s += tmp[(j * W + x) * 3 + c] * v;
+          d[q + c] = s;
+        }
+        d[q + 3] = 255;
+      }
+      return { d, w: W, h: H };
     }
     var isPics2 = process.env.GZKD_PICS === "1" && !!process.send;
     if (isPics2) {
@@ -4459,32 +4617,38 @@ var require_pics = __commonJS({
       };
       let count = 0;
       const jobs = {
-        async load({ id, urls, kind, f0, step }) {
-          const m = flatten(master(decode(await get(urls)), kind)), levels = pick(m, f0, step);
-          keep.set(id, { m: pack(m), levels, enc: /* @__PURE__ */ new Map() });
-          return { w: m.w, h: m.h, levels };
+        async load({ id, urls, kind, f0, step, way = "crop", d = 2 }) {
+          const m = flatten(master(decode(await get(urls)), kind), kind), levels = way === "crop" ? pick(m, f0, step) : plan(m, way, d, kind), k = pack(m);
+          if (way === "shadow") k.alpha = m.alpha;
+          keep.set(id, { m: k, levels, way, enc: /* @__PURE__ */ new Map() });
+          return { w: m.w, h: m.h, levels: levels.map(({ f, x, y, w, h }) => ({ f, x, y, w, h })) };
         },
         pic({ id, level }) {
           const k = keep.get(id);
           if (!k) throw new Error("没有这张图");
           let b = k.enc.get(level);
           if (!b) {
-            const { m } = k;
-            const r = level === "full" ? { x: 0, y: 0, w: m.w, h: m.h } : k.levels[level], sy = m.nh / m.h;
-            let w = r.w, y = Math.round(r.y * sy), h = Math.max(4, Math.min(m.nh - y, Math.round(r.h * sy))), d = cut(m, r.x, y, w, h);
-            if (m.w < 200 || level !== "full" && w * h < 4e4) {
+            const { m, way } = k, full = level === "full";
+            let d, w, h, png = false;
+            if (full || way === "crop") {
+              const r = full ? { x: 0, y: 0, w: m.w, h: m.h } : k.levels[level], sy = m.nh / m.h, y = Math.round(r.y * sy);
+              w = r.w;
+              h = Math.max(4, Math.min(m.nh - y, Math.round(r.h * sy)));
+              d = cut(m, r.x, y, w, h);
+            } else ({ d, w, h, png } = paint(m, way, k.levels[level]));
+            if (png || m.w < 200 || !full && w * h < 4e4) {
               const p = new PNG({ width: w, height: h });
               d.copy(p.data);
               b = PNG.sync.write(p);
             } else {
-              const s = 1600 / Math.max(w, h);
+              const s = (full || way === "crop" ? 1600 : 1280) / Math.max(w, h);
               if (s < 1) {
                 const W = Math.round(w * s), H = Math.round(h * s);
                 d = resize(d, w, h, W, H);
                 w = W;
                 h = H;
               }
-              b = jpeg.encode({ data: d, width: w, height: h }, level === "full" ? 90 : 95).data;
+              b = jpeg.encode({ data: d, width: w, height: h }, full ? 90 : 95).data;
             }
             k.enc.set(level, b);
             if (k.enc.size > 4) {
@@ -4572,7 +4736,7 @@ var require_pics = __commonJS({
         });
       }
     };
-    module2.exports = { isPics: isPics2, decode, pack, cut, Pics: Pics2, resize, crop, master, flatten, pick, sizeOf };
+    module2.exports = { isPics: isPics2, decode, pack, cut, Pics: Pics2, resize, crop, master, flatten, pick, sizeOf, plan, paint, WAYS };
   }
 });
 
@@ -8436,8 +8600,13 @@ var require_room = __commonJS({
     var crypto = require("crypto");
     var VOWS = require_vows();
     var id = (n) => crypto.randomBytes(n).toString("hex");
-    var TYPES = { skin: 2, set: 2.4, art: 0.8, shop: 2, neutral: 0.8 };
-    var SIZE = { p3: 0.03, p5: 0.05, p7: 0.07 };
+    var BANKS = { hero: 4, shop: 2, ability: 2.5, neutral: 1, old: 1.5, pro: 1.5 };
+    var LOOKS = { set: 2.4, skin: 2, art: 0.8 };
+    var WAYS = { crop: 2, pixel: 1, gray: 1, invert: 1, mosaic: 1, spin: 1, low: 1 };
+    var LEVELS = { rookie: 1, easy: 0.07, normal: 0.05, hard: 0.03, hell: 0.03, insane: 0.01 };
+    var RANK = Object.keys(LEVELS);
+    var STAGE = 0.15;
+    var WHAT = { hero: "英雄", item: "物品", ability: "技能", team: "战队" };
     var HOST = "https://cdn.cloudflare.steamstatic.com/apps/dota2/";
     var ALT = "https://cdn.akamai.steamstatic.com/apps/dota2/";
     var VPK = "https://dotabase.dillerm.io/dota-vpk/panorama/images/";
@@ -8446,15 +8615,25 @@ var require_room = __commonJS({
       set: (p) => [`${VPK}econ/sets/v2/${p}_png.png`],
       // 商店里的整身图，448×678 起，透明底
       art: (k) => [`${HOST}videos/dota_react/heroes/renders/${k}.png`, `${ALT}videos/dota_react/heroes/renders/${k}.png`],
-      item: (k) => [`${HOST}images/dota_react/items/${k}.png`, `${VPK}items/${k}_png.png`]
+      face: (k) => [`${HOST}images/dota_react/heroes/${k}.png`, `${ALT}images/dota_react/heroes/${k}.png`],
+      item: (k) => [`${HOST}images/dota_react/items/${k}.png`, `${VPK}items/${k}_png.png`],
+      ability: (k) => [`${HOST}images/dota_react/abilities/${k}.png`, `${VPK}spellicons/${k}_png.png`],
+      logo: (p) => [`${VPK}${p}.png`]
     };
     var STEP = 5;
     var REVEAL = 9e3;
+    var HP = 250;
+    var HIT = 50;
+    var CRIT = 100;
+    var FAST = 5;
+    var CLAW = 20;
+    var LAST = 100;
     var AWARDS = [["fast", (p) => p.first], ["right", (p) => p.right], ["solo", (p) => p.solo]];
     var EACH = 10;
     var FACES = 16;
     var VOW = 30;
     var tidy = (v) => [...String(v ?? "").normalize("NFC").replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (c) => /\s/.test(c) ? " " : "").replace(new RegExp("\\p{M}{3,}", "gu"), "").replace(/\s+/g, " ").trim()].slice(0, VOW).join("").trim();
+    var fresh = () => ({ seen: 0, run: 0, best: 0, quick: 0, miss: 0, fastest: null, buzzer: null, only: [], low: false });
     var any = (a) => a[Math.random() * a.length | 0];
     var Room = class {
       constructor(code, { pack, names, pics, onEmpty, wait = 1 }) {
@@ -8470,7 +8649,10 @@ var require_room = __commonJS({
         this.cer = null;
         this.done = 0;
         this.crown = null;
-        this.set = { mode: "rank", types: Object.keys(TYPES), rounds: 5, time: 60, tries: 0, size: "p5", grow: "five", hint: true };
+        this.paused = null;
+        this.rosh = null;
+        this.rep = null;
+        this.set = { mode: "rank", banks: ["hero", "shop", "ability"], looks: Object.keys(LOOKS), ways: Object.keys(WAYS), level: "normal", rounds: 5, time: 60, tries: 0, grow: "five", hint: true };
       }
       /* ---- 进出 ---- */
       add(name, send, { av, vow } = {}) {
@@ -8478,7 +8660,7 @@ var require_room = __commonJS({
         let nm = base, i = 2;
         while (this.players.some((p2) => p2.name === nm)) nm = base + i++;
         const c = [0, 1, 2, 3, 4, 5, 6, 7].find((c2) => !this.players.some((p2) => p2.c === c2)) ?? 0;
-        const p = { id: id(4), token: id(12), name: nm, c, send, on: true, score: 0, time: 0, wrong: 0, guessed: /* @__PURE__ */ new Set(), rank: 0, sec: 0, out: false, gain: 0, first: 0, right: 0, solo: 0, aw: [], stamps: [], av: this.face(av), vow: tidy(vow), line: "" };
+        const p = { id: id(4), token: id(12), name: nm, c, send, on: true, score: 0, time: 0, wrong: 0, guessed: /* @__PURE__ */ new Set(), rank: 0, sec: 0, out: false, gain: 0, first: 0, right: 0, solo: 0, dmg: 0, claw: 0, ...fresh(), aw: [], stamps: [], av: this.face(av), vow: tidy(vow), line: "" };
         p.line = p.vow || any(VOWS);
         this.players.push(p);
         this.host ??= p.id;
@@ -8546,7 +8728,7 @@ var require_room = __commonJS({
       }
       /* ---- 广播 ---- */
       view(p) {
-        const q = this.q, live = this.phase === "guess", show = this.phase === "reveal";
+        const q = this.q, live = this.phase === "guess", show = this.phase === "reveal", z = this.paused;
         return {
           t: "state",
           me: p.id,
@@ -8555,24 +8737,32 @@ var require_room = __commonJS({
           phase: this.phase,
           set: this.set,
           round: this.round,
-          players: this.players.map((x) => ({ id: x.id, name: x.name, c: x.c, on: x.on, score: x.score, time: x.time, wrong: x.wrong, rank: x.rank, sec: x.sec, out: x.out, gain: x.gain, first: x.first, right: x.right, solo: x.solo, aw: x.aw, av: x.av, vow: !!x.vow })),
+          players: this.players.map((x) => ({ id: x.id, name: x.name, c: x.c, on: x.on, score: x.score, time: x.time, wrong: x.wrong, rank: x.rank, sec: x.sec, out: x.out, gain: x.gain, first: x.first, right: x.right, solo: x.solo, dmg: x.dmg, claw: x.claw, aw: x.aw, av: x.av, vow: !!x.vow })),
           vow: p.vow,
           crown: this.phase === "over" ? this.crown : null,
+          rep: this.phase === "over" ? this.rep : null,
+          rosh: this.rosh,
           // 别人的宣言不下发，只有结算时第一名的那句会发给全场
           cer: this.cer && (this.phase === "award" || this.phase === "over") ? { ...this.cer.now, left: Math.max(0, this.cer.until - Date.now()) } : null,
+          paused: z ? { back: z.back ? Math.max(0, z.back - Date.now()) : 0 } : null,
           q: q && (live || show) ? {
             id: q.id,
+            cat: q.cat,
             kind: q.kind,
+            way: q.way,
+            n: q.levels.length,
+            up: q.way !== "crop" && live && this.level < q.levels.length - 1 ? Math.max(0, this.riseAt(this.step() + 1) - this.now()) : 0,
+            // 还有多久变清晰一档
             level: this.level,
             prev: this.prev,
-            pic: `pic/${q.id}/${show ? "full" : this.level}.jpg`,
+            pic: z && live ? null : `pic/${q.id}/${show ? "full" : this.level}.jpg`,
             r: this.rel(show),
             f: q.levels[this.level].f,
             W: q.w,
             H: q.h,
-            left: Math.max(0, this.until - Date.now()),
+            left: Math.max(0, this.until - this.now()),
             total: live ? this.set.time * 1e3 : REVEAL,
-            ans: show ? { cn: q.a.cn, en: q.a.en, skin: q.skin || "" } : null
+            ans: show ? { cn: q.a.cn, en: q.a.en === q.a.cn ? "" : q.a.en, skin: q.skin || "", of: q.of || "" } : null
           } : null
         };
       }
@@ -8611,6 +8801,8 @@ var require_room = __commonJS({
           this.config(m.k, m.v);
           this.push();
         } else if (m.t === "start" && this.phase === "lobby") this.start();
+        else if (m.t === "pause") this.pause();
+        else if (m.t === "resume") this.resume();
         else if (m.t === "next" && this.phase === "reveal") this.advance();
         else if (m.t === "skip" && this.phase === "guess") {
           this.sys("房主跳过了这一题");
@@ -8621,6 +8813,7 @@ var require_room = __commonJS({
           this.finish();
         } else if (m.t === "lobby" && this.phase === "over") {
           this.phase = "lobby";
+          this.rosh = null;
           this.push();
         } else if (m.t === "kick") {
           const x = this.p(m.id);
@@ -8632,48 +8825,70 @@ var require_room = __commonJS({
       }
       config(k, v) {
         const s = this.set, int = (v2, a, b) => Number.isInteger(v2) && v2 >= a && v2 <= b;
-        if (k === "mode" && ["rank", "award"].includes(v)) s.mode = v;
-        if (k === "types" && Array.isArray(v)) {
-          const t = Object.keys(TYPES).filter((x) => v.includes(x));
-          if (t.length) s.types = t;
+        if (k === "mode" && ["rank", "award", "rosh"].includes(v)) {
+          if (v === "rosh" && s.mode !== v && s.rounds < 10) s.rounds = 10;
+          s.mode = v;
+        }
+        for (const [n, all] of [["banks", BANKS], ["looks", LOOKS], ["ways", WAYS]]) if (k === n && Array.isArray(v)) {
+          const t = Object.keys(all).filter((x) => v.includes(x));
+          if (t.length) s[n] = t;
         }
         if (k === "rounds" && int(v, 1, 50)) s.rounds = v;
         if (k === "time" && int(v, 5, 600)) s.time = v;
         if (k === "tries" && int(v, 0, 999)) s.tries = v;
-        if (k === "size" && SIZE[v]) s.size = v;
+        if (k === "level" && Object.hasOwn(LEVELS, v)) s.level = v;
         if (k === "grow" && ["five", "each"].includes(v)) s.grow = v;
         if (k === "hint") s.hint = !!v;
       }
       /* ---- 出题 ---- */
+      /** 按比重从几样里抽一样 */
+      draw(keys, W) {
+        let r = Math.random() * keys.reduce((a, k) => a + W[k], 0);
+        for (const k of keys) if ((r -= W[k]) < 0) return k;
+        return keys.at(-1);
+      }
       choose() {
-        const s = this.set, pk = this.pack, sum = s.types.reduce((a2, t) => a2 + TYPES[t], 0);
-        let r = Math.random() * sum, type = s.types[0];
-        for (const t of s.types) {
-          if ((r -= TYPES[t]) < 0) {
-            type = t;
-            break;
-          }
-          type = t;
-        }
-        const hero = type !== "shop" && type !== "neutral", pool = hero ? pk.heroes : pk.items.filter((x) => x.g === type), tag = hero ? "h:" : "i:";
-        let free = pool.filter((x) => !this.used.has(tag + x.k));
+        const s = this.set, pk = this.pack, bank = this.draw(s.banks, BANKS), d = RANK.indexOf(s.level);
+        const pool = bank === "hero" ? pk.heroes : bank === "pro" ? pk.teams : bank === "ability" ? pk.abilities.filter((x) => x.g !== "old") : bank === "old" ? [...pk.items, ...pk.abilities].filter((x) => x.g === "old") : pk.items.filter((x) => x.g === bank);
+        const tag = (x) => bank + ":" + (x.h ? "a:" : "") + x.k;
+        let free = pool.filter((x) => !this.used.has(tag(x)));
         if (!free.length) {
-          pool.forEach((x) => this.used.delete(tag + x.k));
+          pool.forEach((x) => this.used.delete(tag(x)));
           free = pool;
         }
-        const a = free[Math.random() * free.length | 0];
-        this.used.add(tag + a.k);
-        const f = SIZE[s.size];
-        if (!hero) return { cat: "item", kind: "item", a, f0: f, urls: urls.item(a.icons[Math.random() * a.icons.length | 0]) };
+        const a = any(free);
+        this.used.add(tag(a));
+        const q = { a, d, way: "crop", f0: LEVELS[s.level], skin: "", of: "" };
+        if (bank === "hero") this.look(q, this.draw(s.looks, LOOKS));
+        else if (bank === "pro") {
+          const [t, p, n] = any(a.pics);
+          Object.assign(q, { cat: "team", kind: t === "ls" ? "skin" : "logo", of: n, urls: t === "ls" ? urls.skin(p) : urls.logo(p) });
+        } else if (a.h) Object.assign(q, { cat: "ability", kind: "icon", of: [...a.h, ...bank === "old" ? ["已移除"] : []].join("，"), urls: urls.ability(any(a.icons)) });
+        else Object.assign(q, { cat: "item", kind: "icon", of: bank === "old" ? "已移除" : "", urls: urls.item(any(a.icons)) });
+        const body = q.kind === "set" || q.kind === "art", W = { ...WAYS, shadow: 1.5, ...d === 4 ? { low: 1.5 } : {} };
+        const ways = new Set(s.ways);
+        if (d === 4) for (const w of ["crop", "low"]) ways.add(w);
+        if (d === 5) ways.add("crop");
+        if (d >= 4 && body) ways.add("shadow");
+        q.way = this.draw([...ways], W);
+        if (q.way === "crop") {
+          if (!d && bank === "hero") Object.assign(q, { kind: "icon", skin: "", urls: urls.face(a.k) });
+          if (q.kind === "icon") q.f0 = Math.max(q.f0, q.cat === "item" ? 0.03 : 0.02);
+        }
+        return q;
+      }
+      look(q, type) {
+        const a = q.a;
+        q.cat = "hero";
         if (type === "skin" && a.skins.length) {
-          const [p, n] = a.skins[Math.random() * a.skins.length | 0];
-          return { cat: "hero", kind: "skin", a, skin: n, f0: f, urls: urls.skin(p) };
+          const [p, n] = any(a.skins);
+          return Object.assign(q, { kind: "skin", skin: n, urls: urls.skin(p) });
         }
-        if (type === "set" && a.sets?.length) {
-          const [p, n, st] = a.sets[Math.random() * a.sets.length | 0], i = Math.random() * (st.length + 1) | 0, v = i ? st[i - 1] : 0;
-          return { cat: "hero", kind: "set", a, skin: v ? `${n}（款式 ${v + 1}）` : n, f0: f, urls: urls.set(v ? `${p}_style_${v}` : p) };
+        if (type === "set" && a.sets.length) {
+          const [p, n, st] = any(a.sets), v = any([0, ...st]);
+          return Object.assign(q, { kind: "set", skin: v ? `${n}（款式 ${v + 1}）` : n, urls: urls.set(v ? `${p}_style_${v}` : p) });
         }
-        return { cat: "hero", kind: "art", a, f0: f, urls: urls.art(a.k) };
+        Object.assign(q, { kind: "art", urls: urls.art(a.k) });
       }
       async prep() {
         let err;
@@ -8681,7 +8896,7 @@ var require_room = __commonJS({
           const q = this.choose();
           q.id = id(10);
           try {
-            Object.assign(q, await this.pics.load({ id: q.id, urls: q.urls, kind: q.kind, f0: q.f0, step: this.set.grow === "each" ? 0.01 : 0.1 }));
+            Object.assign(q, await this.pics.load({ id: q.id, urls: q.urls, kind: q.kind, way: q.way, d: q.d, f0: q.f0, step: this.set.grow === "each" ? 0.01 : 0.1 }));
             await this.pics.pic(q.id, 0);
             return q;
           } catch (e) {
@@ -8710,15 +8925,21 @@ var require_room = __commonJS({
         this.cer = null;
         this.game = (this.game || 0) + 1;
         for (const p of this.players) {
-          p.score = p.time = p.first = p.right = p.solo = 0;
+          p.score = p.time = p.first = p.right = p.solo = p.dmg = p.claw = 0;
           p.aw = [];
+          Object.assign(p, fresh());
         }
+        const n = Math.max(1, this.players.filter((p) => p.on).length);
+        this.rosh = this.set.mode === "rosh" ? { hp: HP * n, max: HP * n, last: null } : null;
+        this.none = [];
+        this.rep = null;
         this.sys("新的一局开始了", "sep");
         this.advance();
       }
       async advance() {
         clearTimeout(this.timer);
-        if (this.round >= this.set.rounds) return this.finish();
+        this.paused = null;
+        if (this.round >= this.set.rounds || this.rosh?.hp === 0) return this.finish();
         const gen = this.gen, old = this.q;
         this.phase = "loading";
         this.round++;
@@ -8739,6 +8960,7 @@ var require_room = __commonJS({
           if (gen !== this.gen) return;
           this.phase = "lobby";
           this.round = 0;
+          this.rosh = null;
           this.sys("题目图片下载失败。请检查运行游戏的这台电脑能否上网，再点开始。", "err");
           return this.push();
         }
@@ -8751,13 +8973,10 @@ var require_room = __commonJS({
         this.until = this.t0 + this.set.time * 1e3;
         this.solved = 0;
         this.field = this.players.filter((p) => p.on).length;
-        this.timer = setTimeout(() => {
-          this.sys("时间到");
-          this.end();
-        }, this.set.time * 1e3);
-        this.sys(`第 ${this.round} 题：猜${q.cat === "hero" ? "英雄" : "物品"}`, "sep");
+        this.sched();
+        this.sys(`第 ${this.round} 题：猜${WHAT[q.cat]}`, "sep");
         this.push();
-        if (this.set.grow === "five") this.pics.pic(q.id, 1).catch(() => {
+        if (q.levels[1] && (q.way !== "crop" || this.set.grow === "five")) this.pics.pic(q.id, 1).catch(() => {
         });
         setTimeout(() => {
           if (this.q === q) this.pics.pic(q.id, "full").catch(() => {
@@ -8769,6 +8988,83 @@ var require_room = __commonJS({
           });
         }
       }
+      /* ---- 计时 ---- */
+      now() {
+        return this.paused ? this.paused.at : Date.now();
+      }
+      // 暂停时时间停住
+      riseAt(k) {
+        return this.t0 + this.set.time * 1e3 * STAGE * k;
+      }
+      // 图片第 k 档在什么时候出现
+      step() {
+        let k = 0;
+        while (k < 50 && this.now() >= this.riseAt(k + 1) - 20) k++;
+        return k;
+      }
+      /** 安排下一件事：图片变清晰一档，或者时间到 */
+      sched() {
+        clearTimeout(this.timer);
+        if (this.phase !== "guess" || this.paused) return;
+        const q = this.q, more = q.way !== "crop" && this.level < q.levels.length - 1, at = more ? Math.min(this.until, this.riseAt(this.step() + 1)) : this.until;
+        this.timer = setTimeout(() => {
+          if (Date.now() >= this.until - 20) {
+            this.sys("时间到");
+            return this.end();
+          }
+          this.rise();
+          this.push();
+          this.sched();
+        }, Math.max(0, at - Date.now()));
+      }
+      /** 图片处理题现在该到第几档：时间到了就升；还在猜的人都错满 5 次，也升一档 */
+      rise() {
+        const q = this.q, live = this.players.filter((p) => p.on && !p.rank && !p.out), extra = live.length ? Math.floor(Math.min(...live.map((p) => p.wrong)) / STEP) : 0;
+        const lv = Math.min(q.levels.length - 1, this.step() + extra);
+        if (lv <= this.level) return false;
+        this.prev = this.level;
+        this.level = lv;
+        if (q.levels[lv + 1]) this.pics.pic(q.id, lv + 1).catch(() => {
+        });
+        return true;
+      }
+      /** 暂停：计时停住，图片遮住，不能作答。公布答案时也能暂停，这时不遮图 */
+      pause() {
+        if (this.paused) {
+          if (this.paused.back) {
+            clearTimeout(this.timer);
+            this.paused.back = 0;
+            this.push();
+          }
+          return;
+        }
+        if (this.phase !== "guess" && this.phase !== "reveal") return;
+        clearTimeout(this.timer);
+        this.paused = { at: Date.now(), back: 0 };
+        this.sys("房主暂停了");
+        this.push();
+      }
+      /** 继续：作答阶段先倒数 3 秒再把图片放出来 */
+      resume() {
+        const z = this.paused;
+        if (!z || z.back) return;
+        if (this.phase !== "guess") return this.go();
+        z.back = Date.now() + 3e3 * this.wait;
+        this.timer = setTimeout(() => this.go(), 3e3 * this.wait);
+        this.push();
+      }
+      go() {
+        const d = Date.now() - this.paused.at;
+        clearTimeout(this.timer);
+        this.paused = null;
+        this.t0 += d;
+        this.until += d;
+        if (this.phase === "guess") {
+          this.sys("继续");
+          this.sched();
+        } else if (this.phase === "reveal") this.timer = setTimeout(() => this.advance(), Math.max(0, this.until - Date.now()));
+        this.push();
+      }
       /* ---- 聊天即作答 ---- */
       say(p, raw) {
         const text = String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 60), now = Date.now();
@@ -8779,16 +9075,21 @@ var require_room = __commonJS({
         const msg = { t: "chat", k: "say", id: p.id, name: p.name, c: p.c, text };
         if (this.phase !== "guess") return this.all(msg);
         if (p.rank) return this.all({ ...msg, k: "in" }, (x) => x.rank);
-        const N = this.names[this.q.cat], { keys, vague, skin } = N.read(text, this.q.a.k), no = "这条没有发出去，也不扣次数";
+        const N = this.book(), { keys, vague, skin } = N.read(text, this.q.a.k), no = "这条没有发出去，也不扣次数", tech = this.q.cat === "ability" && !keys.size && this.names.hero.read(text).keys.size;
+        if (this.paused && (keys.size || vague || skin || tech || N.near(text))) return this.note(p, `暂停的时候不能作答。${no}`);
         if (!keys.size) {
-          const x = vague || skin || N.near(text);
+          const x = vague || skin || tech || N.near(text);
           if (!x) return this.all(msg);
-          return this.note(p, p.out ? "你的次数用完了，这条没有发出去" : skin ? `「${text}」里有皮肤名，答案要写英雄名。${no}` : vague ? `「${text}」对应不上唯一的名字，请打全名。${no}` : `没有「${text}」，是不是想打「${x.cn}」？${no}`);
+          return this.note(p, p.out ? "你的次数用完了，这条没有发出去" : skin ? `「${text}」里有皮肤名，答案要写英雄名。${no}` : tech ? `这题猜技能，要写技能名。打英雄名会列出他的技能，可以直接点。${no}` : vague ? `「${text}」对应不上唯一的名字，请打全名。${no}` : `没有「${text}」，是不是想打「${x.cn}」？${no}`);
         }
         if (p.out) return this.note(p, "你的次数用完了，带名字的消息不会发出去");
         if (keys.size > 1) return this.note(p, `一次只能猜一个。${no}`);
         this.guess(p, [...keys][0], msg);
       }
+      book() {
+        return this.names[this.q.cat + (this.set.banks.includes("old") && /item|ability/.test(this.q.cat) ? "Old" : "")];
+      }
+      // 勾了历史版本，才认已经移除的名字
       guess(p, k, msg) {
         if (k === this.q.a.k) {
           p.rank = ++this.solved;
@@ -8799,14 +9100,26 @@ var require_room = __commonJS({
           p.score += p.gain;
           p.time += p.sec;
           p.send({ ...msg, k: "right" });
-          this.all({ t: "chat", k: "ok", id: p.id, name: p.name, rank: p.rank, sec: p.sec, gain: p.gain });
+          const left = Math.max(0, this.until - Date.now()) / 1e3, o = this.q.a.cn;
+          if (p.sec <= FAST) p.quick++;
+          if (!p.fastest || p.sec < p.fastest[0]) p.fastest = [p.sec, o];
+          if (left <= 1 && (!p.buzzer || left < p.buzzer[0])) p.buzzer = [Math.round(left * 10) / 10, o];
+          if (this.rosh) this.strike(p);
+          else this.all({ t: "chat", k: "ok", id: p.id, name: p.name, rank: p.rank, sec: p.sec, gain: p.gain });
         } else {
-          if (p.guessed.has(k)) return this.note(p, `${this.names[this.q.cat].by.get(k).cn} 你已经猜过了，不扣次数`);
+          if (p.guessed.has(k)) return this.note(p, `${this.book().by.get(k).cn} 你已经猜过了，不扣次数`);
           p.guessed.add(k);
           p.wrong++;
           this.miss++;
           p.send({ ...msg, k: "bad", n: p.wrong });
           this.all({ t: "chat", k: "miss", id: p.id, name: p.name, c: p.c, n: p.wrong }, (x) => x !== p);
+          p.miss++;
+          if (this.rosh) {
+            const loss = Math.min(CLAW, p.score);
+            p.score -= loss;
+            p.claw++;
+            this.all({ t: "claw", id: p.id, loss });
+          }
           if (this.set.tries && p.wrong >= this.set.tries) {
             p.out = true;
             this.sys(`${p.name} 的 ${this.set.tries} 次机会用完了`);
@@ -8815,11 +9128,35 @@ var require_room = __commonJS({
         this.check();
         this.push();
       }
+      /** 打中肉山 */
+      strike(p) {
+        const r = this.rosh, fast = p.sec <= FAST, dmg = fast ? CRIT : HIT;
+        p.score += dmg - p.gain;
+        p.gain = dmg;
+        p.dmg += dmg;
+        r.hp = Math.max(0, r.hp - dmg);
+        const kill = r.hp === 0;
+        if (kill) {
+          r.last = p.id;
+          p.gain += LAST;
+          p.score += LAST;
+        }
+        this.all({ t: "chat", k: "ok", id: p.id, name: p.name, rank: p.rank, sec: p.sec, gain: p.gain, dmg, fast, kill });
+        this.all({ t: "hit", id: p.id, name: p.name, dmg, fast, hp: r.hp, max: r.max, kill });
+      }
       check() {
         if (this.phase !== "guess") return;
+        if (this.rosh?.hp === 0) return this.end();
         const live = this.players.filter((p) => p.on && !p.rank && !p.out);
         if (!live.length) {
           if (this.players.some((p) => p.on)) this.end();
+          return;
+        }
+        if (this.q.way !== "crop") {
+          if (this.rise()) {
+            this.sys("还在猜的人都错满 5 次，图片变清晰一档", "zoom");
+            this.sched();
+          }
           return;
         }
         if (this.set.grow === "each") return void this.creep();
@@ -8854,21 +9191,37 @@ var require_room = __commonJS({
       end() {
         if (this.phase !== "guess") return;
         clearTimeout(this.timer);
+        this.paused = null;
         this.phase = "reveal";
         this.until = Date.now() + REVEAL * this.wait;
         this.tally();
         for (const p of this.players) if (!p.rank) p.time += this.set.time;
-        this.sys(`答案是 ${this.q.a.cn}（${this.q.a.en}）`, "ans");
+        this.sys(`答案是 ${this.q.a.cn}${this.q.a.en === this.q.a.cn ? "" : `（${this.q.a.en}）`}`, "ans");
         this.push();
         this.timer = setTimeout(() => this.advance(), REVEAL * this.wait);
       }
       tally() {
         this.done++;
         const ok = this.players.filter((p) => p.rank);
-        if (ok.length === 1 && Math.max(this.field, this.players.length) > 1) ok[0].solo++;
+        if (ok.length === 1 && Math.max(this.field, this.players.length) > 1) {
+          ok[0].solo++;
+          ok[0].only.push(this.q.a.cn);
+        }
+        if (!ok.length) this.none.push(this.q.a.cn);
+        for (const p of this.players) {
+          if (this.rosh?.hp === 0 && !p.rank) continue;
+          p.seen++;
+          p.run = p.rank ? p.run + 1 : 0;
+          p.best = Math.max(p.best, p.run);
+        }
+        if (this.done >= 2 && this.done < this.set.rounds && this.players.length > 2) {
+          const S = this.players.map((p) => p.score), lo = Math.min(...S);
+          if (S.filter((x) => x === lo).length === 1) this.players[S.indexOf(lo)].low = true;
+        }
       }
       finish() {
         clearTimeout(this.timer);
+        this.paused = null;
         if (this.phase === "guess" && this.solved) this.tally();
         this.gen++;
         this.next?.then((q) => this.drop(q), () => {
@@ -8889,6 +9242,45 @@ var require_room = __commonJS({
       boast() {
         const L = [...this.players].sort((a, b) => b.score - a.score || a.time - b.time), t = L[0];
         this.crown = t?.score > 0 ? L.filter((p) => p.score === t.score && (this.set.mode === "award" || p.time === t.time)).map(({ id: id2, name, c, av, line }) => ({ id: id2, name, c, av, line })) : null;
+        if (this.rosh && this.rosh.hp > 0) this.crown = null;
+        this.report();
+      }
+      /** 战报：名次表和精彩瞬间。只用这一局的数据，不长期保存 */
+      report() {
+        if (!this.done) {
+          this.rep = null;
+          return;
+        }
+        const P = [...this.players].sort((a, b2) => b2.score - a.score || a.time - b2.time), H = [], many = P.length > 1;
+        const top = (f2, lo) => {
+          const m = lo === void 0 ? Math.max(...P.map(f2)) : Math.min(...P.map(f2));
+          return [m, P.filter((p) => f2(p) === m).map((p) => p.id)];
+        }, add = (k, ids, v, q2) => H.push({ k, ids, v, q: q2 });
+        const win = (this.crown || []).map((w) => P.find((p) => p.id === w.id)).filter(Boolean);
+        if (this.rosh && this.rosh.last && this.p(this.rosh.last)) add("last", [this.rosh.last], LAST);
+        const back = win.filter((p) => p.low);
+        if (back.length) add("back", back.map((p) => p.id));
+        const f = P.filter((p) => p.fastest).sort((a, b2) => a.fastest[0] - b2.fastest[0])[0];
+        if (f) add("fast", [f.id], f.fastest[0], f.fastest[1]);
+        const [b, bi] = top((p) => p.best);
+        if (b >= 2) add("run", bi, b);
+        const all = P.filter((p) => p.seen >= 3 && p.right >= p.seen);
+        if (all.length) add("all", all.map((p) => p.id), Math.max(...all.map((p) => p.seen)));
+        const [s, si] = top((p) => p.solo);
+        if (s && many) add("solo", si, s, si.length === 1 ? P.find((p) => p.id === si[0]).only.at(-1) : "");
+        const z = P.filter((p) => p.buzzer).sort((a, b2) => a.buzzer[0] - b2.buzzer[0])[0];
+        if (z) add("buzz", [z.id], z.buzzer[0], z.buzzer[1]);
+        const [q, qi] = top((p) => p.quick);
+        if (q) add("quick", qi, q);
+        if (this.rosh) {
+          const [c, ci] = top((p) => p.claw);
+          if (c) add("claw", ci, c);
+        } else {
+          const [w, wi] = top((p) => p.miss);
+          if (w >= 3) add("miss", wi, w);
+        }
+        if (this.none.length) add("none", [], this.none.length, this.none.at(-1));
+        this.rep = { at: Date.now(), done: this.done, mode: this.set.mode, level: this.set.level, rosh: this.rosh && { ...this.rosh }, hl: H, rows: P.map((p) => ({ id: p.id, name: p.name, c: p.c, av: p.av, score: p.score, right: p.right, seen: p.seen, best: p.fastest?.[0] ?? null, dmg: p.dmg })) };
       }
       /** 颁奖。第 0 步公布答题得分，之后每步颁一个奖并重新排名，最后进入结算 */
       award(skip) {
@@ -8927,10 +9319,10 @@ var require_room = __commonJS({
         const q = this.q;
         if (!q || q.id !== qid) return false;
         if (level === "full") return this.phase === "reveal";
-        return level <= this.level;
+        return level <= this.level && !this.paused;
       }
     };
-    module2.exports = { Room, TYPES, SIZE, urls, VOWS, FACES, tidy };
+    module2.exports = { Room, BANKS, LOOKS, WAYS, LEVELS, urls, VOWS, FACES, tidy, HP, FAST };
   }
 });
 
@@ -8963,9 +9355,10 @@ var require_names = __commonJS({
       return p[b.length];
     };
     var CHAT = /^(g+|h+|e+m*|a+|o+|w+|z{3,}|6+|233+|ok+|lol|omg|wtf|xs|cs|nb|wc|tm|md|sb|tql|yyds|xswl|(ha)+h?|(he)+h?|gg\w{0,3})$/;
-    var bare = (n) => n.replace(/^(是不是|会不会是|不会是|应该是|可能是|我猜是|我猜|感觉是|难道是|就是|像是|好像是|猜|是|像)/, "").replace(/(吧|吗|嘛|啊|呀|呢|么|了)$/, "");
+    var bare = (n) => n.replace(/^(是不是|会不会是|不会是|我觉得是|我觉得|觉得是|应该是|可能是|我猜是|我猜|感觉是|难道是|就是|像是|好像是|猜|是|像)/, "").replace(/(吧|吗|嘛|啊|呀|呢|么|了)$/, "");
     var Names = class {
-      constructor(list) {
+      constructor(list, strict) {
+        this.strict = strict;
         this.by = new Map(list.map((x) => [x.k, x]));
         this.exact = /* @__PURE__ */ new Map();
         this.inside = [];
@@ -9000,11 +9393,15 @@ var require_names = __commonJS({
       /** keys：提到的答案；vague：拼音缩写对应不上唯一的名字 */
       read(text, answer) {
         let n = norm(text);
-        const whole = n, keys = /* @__PURE__ */ new Set(), e = this.exact.get(n);
+        const whole = n, keys = /* @__PURE__ */ new Set(), e = this.exact.get(n) || this.exact.get(bare(n));
         let vague = false;
         if (e) return { keys: keys.add(e) };
         if (this.skin.has(whole)) return { keys, skin: true };
         for (const [s, k] of this.inside) if (n.includes(s)) {
+          if (this.strict && cjk(s) && s.length === 2 && bare(whole).length > 4) {
+            vague = true;
+            continue;
+          }
           keys.add(k);
           n = n.split(s).join(" ");
         }
@@ -9017,6 +9414,10 @@ var require_names = __commonJS({
           const k = this.word.get(w);
           if (k && (w.length > 2 || words.length === 1)) keys.add(k);
           else if (w.length >= 5 && this.py.has(w)) this.py.get(w).has(answer) ? keys.add(answer) : vague = true;
+        }
+        for (const w of whole.match(/[a-z0-9]{3,}/g) || []) {
+          const k = this.word.get(w);
+          if (k && !CHAT.test(w)) keys.add(k);
         }
         if (!keys.size && /^[a-z0-9]{2,}$/.test(whole) && !CHAT.test(whole)) {
           const s = this.py.get(whole);
@@ -9203,9 +9604,13 @@ function main() {
   const { Room, VOWS } = require_room(), { Names, teach } = require_names(), { Net } = require_net();
   const DIR = __dirname, hosted = !!process.env.PORT, pack = JSON.parse(fs.readFileSync(path.join(DIR, "pack.json")));
   if (pack.zh) teach(pack.zh);
-  else console.error("pack.json 是旧版，请一起更新");
-  const names = { hero: new Names(pack.heroes), item: new Names(pack.items) }, slim = (L) => L.map(({ k, cn, en, al, py }) => ({ k, cn, en, al, py }));
-  const list = JSON.stringify({ ver: pack.ver, vows: VOWS, hero: slim(pack.heroes), item: slim(pack.items) });
+  if (!pack.abilities) {
+    console.error("pack.json 是旧版，请和 server.cjs 一起更新");
+    process.exit(1);
+  }
+  const live = (L) => L.filter((x) => x.g !== "old"), names = { hero: new Names(pack.heroes), item: new Names(live(pack.items)), itemOld: new Names(pack.items), ability: new Names(live(pack.abilities), true), abilityOld: new Names(pack.abilities, true), team: new Names(pack.teams) };
+  const slim = (L) => L.map(({ k, cn, en, al, py, h, g }) => ({ k, cn, en, al, py, ...h ? { h } : {}, ...g === "old" ? { old: 1 } : {} }));
+  const list = JSON.stringify({ ver: pack.ver, vows: VOWS, hero: slim(pack.heroes), item: slim(pack.items), ability: slim(pack.abilities), team: slim(pack.teams) });
   const pics = new Pics(__filename, path.join(DIR, "cache")), rooms = /* @__PURE__ */ new Map();
   const html = path.join(DIR, "index.html");
   let net = null;
