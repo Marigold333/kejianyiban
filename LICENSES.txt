@@ -75,3 +75,17 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
 ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+----
+3. 题库数据和图片来源（图片在运行时下载，不包含在本文件包里）：
+
+- simple-icons 16.42.0，CC0 1.0，https://github.com/simple-icons/simple-icons
+- car-logos-dataset v2.9.0，https://github.com/filippofilip95/car-logos-dataset
+- svg-logos，https://github.com/detain/svg-logos
+- cs2-map-icons，https://github.com/MurkyYT/cs2-map-icons
+- CSGO-API（CS2 皮肤名称数据），https://github.com/ByMykel/CSGO-API
+- 英雄联盟 Data Dragon，https://developer.riotgames.com/docs/lol#data-dragon
+- flagcdn（国旗），https://flagcdn.com
+
+以上许可只涉及文件本身。所有品牌名称和标志仍是各自所有者的商标，游戏名称和图片归各自的公司所有。
+本游戏没有得到 Riot Games、Valve 或任何品牌的认可，也不代表它们的观点。

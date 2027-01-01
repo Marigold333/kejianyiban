@@ -1,6 +1,6 @@
 @echo off
 cd /d "%~dp0"
-title Guan Zhong Kui Dao
+title Ke Jian Yi Ban
 chcp 65001 >nul
 where node >nul 2>nul
 if not errorlevel 1 (

@@ -4301,6 +4301,290 @@ var require_pics = __commonJS({
       }
       return { data: out, width: w, height: h };
     }
+    function jpg(buf) {
+      for (let p = 2; p + 9 < buf.length; ) {
+        if (buf[p] !== 255) {
+          p++;
+          continue;
+        }
+        const m = buf[p + 1];
+        if (m >= 192 && m <= 207 && m !== 196 && m !== 200 && m !== 204) {
+          if (buf.readUInt16BE(p + 5) * buf.readUInt16BE(p + 7) > 6e6) throw new Error("图片太大");
+          break;
+        }
+        if (m === 255) {
+          p++;
+          continue;
+        }
+        p += 2 + (m >= 208 && m <= 217 ? 0 : buf.readUInt16BE(p + 2));
+      }
+      const g = jpeg.decode(buf, { useTArray: true, formatAsRGBA: true, tolerantDecoding: true, maxResolutionInMP: 6, maxMemoryUsageInMB: 160 });
+      return { data: Buffer.from(g.data.buffer, g.data.byteOffset, g.data.length), width: g.width, height: g.height };
+    }
+    function trace(d) {
+      const P = [];
+      let i = 0, x = 0, y = 0, sx = 0, sy = 0, cx = 0, cy = 0, cmd = "", last = "", cur = null;
+      const ws = () => {
+        while (i < d.length && /[\s,]/.test(d[i])) i++;
+      }, num = () => {
+        ws();
+        const m = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i.exec(d.slice(i, i + 32));
+        if (!m) throw new Error("SVG 路径读不懂");
+        i += m[0].length;
+        return +m[0];
+      }, flag = () => {
+        ws();
+        return +d[i++];
+      };
+      const to = (a, b) => {
+        cur.push([a, b]);
+        x = a;
+        y = b;
+      }, curve = (x1, y1, x2, y2, x3, y3) => {
+        const x0 = x, y0 = y;
+        for (let k = 1; k <= 16; k++) {
+          const t = k / 16, u = 1 - t;
+          to(u ** 3 * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t ** 3 * x3, u ** 3 * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t ** 3 * y3);
+        }
+      };
+      const arc = (rx, ry, rot, big, sw, X, Y) => {
+        if (!rx || !ry || X === x && Y === y) return to(X, Y);
+        rx = Math.abs(rx);
+        ry = Math.abs(ry);
+        const f = rot * Math.PI / 180, c = Math.cos(f), s = Math.sin(f), dx = (x - X) / 2, dy = (y - Y) / 2, a = c * dx + s * dy, b = -s * dx + c * dy, L = a * a / rx / rx + b * b / ry / ry;
+        if (L > 1) {
+          rx *= Math.sqrt(L);
+          ry *= Math.sqrt(L);
+        }
+        const q = (big === sw ? -1 : 1) * Math.sqrt(Math.max(0, (rx * rx * ry * ry - rx * rx * b * b - ry * ry * a * a) / (rx * rx * b * b + ry * ry * a * a))), p = q * rx * b / ry, o = -q * ry * a / rx, mx = c * p - s * o + (x + X) / 2, my = s * p + c * o + (y + Y) / 2;
+        const t0 = Math.atan2((b - o) / ry, (a - p) / rx);
+        let t = Math.atan2((-b - o) / ry, (-a - p) / rx) - t0;
+        if (sw && t < 0) t += 2 * Math.PI;
+        if (!sw && t > 0) t -= 2 * Math.PI;
+        const n = Math.max(2, Math.ceil(Math.abs(t) / 0.14));
+        for (let k = 1; k <= n; k++) {
+          const v = t0 + t * k / n, e = rx * Math.cos(v), g = ry * Math.sin(v);
+          k === n ? to(X, Y) : to(c * e - s * g + mx, s * e + c * g + my);
+        }
+      };
+      for (ws(); i < d.length; ws()) {
+        if (/[a-z]/i.test(d[i])) cmd = d[i++];
+        else if (cmd === "M") cmd = "L";
+        else if (cmd === "m") cmd = "l";
+        const C = cmd.toUpperCase(), rel = cmd !== C, X = rel ? x : 0, Y = rel ? y : 0;
+        if (C !== "Z" && C !== "M" && !cur) P.push(cur = [[x, y]]);
+        if (C === "M") {
+          x = num() + X;
+          y = num() + Y;
+          sx = x;
+          sy = y;
+          P.push(cur = [[x, y]]);
+        } else if (C === "Z") {
+          if (cur) cur.push([sx, sy]);
+          x = sx;
+          y = sy;
+          cur = null;
+        } else if (C === "L") to(num() + X, num() + Y);
+        else if (C === "H") to(num() + X, y);
+        else if (C === "V") to(x, num() + Y);
+        else if (C === "C") {
+          const a = num() + X, b = num() + Y, e = num() + X, f = num() + Y, g = num() + X, h = num() + Y;
+          curve(a, b, e, f, g, h);
+          cx = e;
+          cy = f;
+        } else if (C === "S") {
+          const a = /[CS]/.test(last) ? 2 * x - cx : x, b = /[CS]/.test(last) ? 2 * y - cy : y, e = num() + X, f = num() + Y, g = num() + X, h = num() + Y;
+          curve(a, b, e, f, g, h);
+          cx = e;
+          cy = f;
+        } else if (C === "Q" || C === "T") {
+          const a = C === "Q" ? num() + X : /[QT]/.test(last) ? 2 * x - cx : x, b = C === "Q" ? num() + Y : /[QT]/.test(last) ? 2 * y - cy : y, g = num() + X, h = num() + Y;
+          curve(x + 2 / 3 * (a - x), y + 2 / 3 * (b - y), g + 2 / 3 * (a - g), h + 2 / 3 * (b - h), g, h);
+          cx = a;
+          cy = b;
+        } else if (C === "A") {
+          const a = num(), b = num(), e = num(), f = flag(), g = flag(), h = num() + X, j = num() + Y;
+          arc(a, b, e, f, g, h, j);
+        } else throw new Error("SVG 路径读不懂 " + cmd);
+        last = C;
+      }
+      return P;
+    }
+    function raster(svg, hex, N2 = 720) {
+      const box = /viewBox="([^"]+)"/.exec(svg)?.[1].split(/[\s,]+/).map(Number) || [0, 0, 24, 24], k = N2 / Math.max(box[2], box[3]), E = [];
+      for (const m of svg.matchAll(/<path[^>]*\sd="([^"]+)"/g)) for (const L of trace(m[1])) for (let i = 0; i < L.length; i++) {
+        const a = L[i], b = L[(i + 1) % L.length], y0 = (a[1] - box[1]) * k, y1 = (b[1] - box[1]) * k;
+        if (y0 !== y1) E.push(y0 < y1 ? [y0, y1, (a[0] - box[0]) * k, (b[0] - box[0]) * k, 1] : [y1, y0, (b[0] - box[0]) * k, (a[0] - box[0]) * k, -1]);
+      }
+      if (!E.length) throw new Error("SVG 里没有图形");
+      E.sort((a, b) => a[0] - b[0]);
+      const Q = 4, d = Buffer.alloc(N2 * N2 * 4), cov = new Float32Array(N2), c = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+      let act = [], n = 0;
+      for (let y = 0; y < N2; y++) {
+        cov.fill(0);
+        for (let q = 0; q < Q; q++) {
+          const Y = y + (q + 0.5) / Q;
+          while (n < E.length && E[n][0] <= Y) act.push(E[n++]);
+          act = act.filter((e) => e[1] > Y);
+          const X = act.map((e) => [e[2] + (e[3] - e[2]) * (Y - e[0]) / (e[1] - e[0]), e[4]]).sort((a, b) => a[0] - b[0]);
+          let w = 0;
+          for (let i = 0; i + 1 < X.length; i++) {
+            w += X[i][1];
+            if (!w) continue;
+            const a = Math.max(0, X[i][0]), b = Math.min(N2, X[i + 1][0]);
+            if (b <= a) continue;
+            const s = a | 0, e = Math.min(N2 - 1, b | 0);
+            if (s === e) cov[s] += b - a;
+            else {
+              cov[s] += s + 1 - a;
+              for (let x = s + 1; x < e; x++) cov[x]++;
+              cov[e] += b - e;
+            }
+          }
+        }
+        for (let x = 0; x < N2; x++) {
+          const o = (y * N2 + x) * 4;
+          d[o] = c[0];
+          d[o + 1] = c[1];
+          d[o + 2] = c[2];
+          d[o + 3] = Math.min(255, Math.round(cov[x] / Q * 255));
+        }
+      }
+      return { data: d, width: N2, height: N2 };
+    }
+    var TINT = { black: "000", white: "fff", red: "f00", blue: "00f", green: "008000", yellow: "ff0", navy: "000080", gray: "808080", grey: "808080", silver: "c0c0c0", gold: "ffd700", orange: "ffa500", currentcolor: "000" };
+    function tint(v) {
+      v = v.trim().toLowerCase();
+      if (v === "none" || v === "transparent") return null;
+      if (TINT[v]) v = "#" + TINT[v];
+      let m = /^#([0-9a-f]{3,8})$/.exec(v);
+      if (m) {
+        const h = m[1].length < 6 ? [...m[1].slice(0, 3)].map((c) => c + c).join("") : m[1];
+        return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+      }
+      m = /^rgba?\(([^)]+)\)$/.exec(v);
+      if (m) return m[1].split(/[\s,/]+/).slice(0, 3).map((x) => x.endsWith("%") ? parseFloat(x) * 2.55 : +x);
+      throw new Error("SVG 颜色看不懂 " + v);
+    }
+    var mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
+    var turn = (t) => {
+      let m = [1, 0, 0, 1, 0, 0];
+      for (const [, f, v] of t.matchAll(/(\w+)\s*\(([^)]*)\)/g)) {
+        const n = v.trim().split(/[\s,]+/).map(Number), [a, b = 0] = n, c = Math.PI / 180;
+        m = mul(m, f === "matrix" ? n : f === "translate" ? [1, 0, 0, 1, a, b] : f === "scale" ? [a, 0, 0, n.length > 1 ? b : a, 0, 0] : f === "rotate" ? mul(mul([1, 0, 0, 1, b, n[2] || 0], [Math.cos(a * c), Math.sin(a * c), -Math.sin(a * c), Math.cos(a * c), 0, 0]), [1, 0, 0, 1, -b, -(n[2] || 0)]) : f === "skewX" ? [1, 0, Math.tan(a * c), 1, 0, 0] : f === "skewY" ? [1, Math.tan(a * c), 0, 1, 0, 0] : [1, 0, 0, 1, 0, 0]);
+      }
+      return m;
+    };
+    function draw(svg, N2 = 1040) {
+      svg = svg.replace(/<!--[\s\S]*?-->/g, "");
+      const css = {};
+      for (const [, t] of svg.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)) for (const [, k2, v] of t.matchAll(/([^{}]+)\{([^}]*)\}/g)) for (const q of k2.split(",")) {
+        const c = /\.([\w-]+)\s*$/.exec(q.trim());
+        if (c) css[c[1]] = (css[c[1]] || "") + ";" + v;
+      }
+      const top = /<svg[^>]*>/.exec(svg)?.[0] || "", vb = /viewBox\s*=\s*["']([^"']+)/.exec(top)?.[1].trim().split(/[\s,]+/).map(Number) || [0, 0, parseFloat(/\swidth="([\d.]+)/.exec(top)?.[1] || 100), parseFloat(/\sheight="([\d.]+)/.exec(top)?.[1] || 100)];
+      const P = [], st = [{ m: [1, 0, 0, 1, 0, 0], fill: [0, 0, 0], even: false, op: 1, hide: false }];
+      for (const [, end, tag, raw, self] of svg.matchAll(/<(\/?)([a-zA-Z][\w:.-]*)((?:\s+[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/g)) {
+        if (end) {
+          if (st.length > 1) st.pop();
+          continue;
+        }
+        const a = {};
+        for (const [, k2, x, y] of raw.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) a[k2] = x ?? y;
+        for (const t of [...(a.class || "").split(/\s+/).map((c) => css[c] || ""), a.style || ""]) for (const d2 of t.split(";")) {
+          const i = d2.indexOf(":");
+          if (i > 0) a[d2.slice(0, i).trim()] = d2.slice(i + 1).replace("!important", "").trim();
+        }
+        const o = { ...st.at(-1) };
+        if (a.transform) o.m = mul(o.m, turn(a.transform));
+        if (a.fill && a.fill !== "inherit") o.fill = tint(a.fill);
+        if (a["fill-rule"]) o.even = a["fill-rule"] === "evenodd";
+        for (const k2 of ["opacity", "fill-opacity"]) if (a[k2]) o.op *= +a[k2];
+        if (/^(defs|clipPath|mask|symbol|style|title|desc|metadata|pattern|linearGradient|radialGradient|filter|text)$/.test(tag) || a.display === "none" || a.visibility === "hidden") o.hide = true;
+        if (!self) st.push(o);
+        if (o.hide || !o.fill || o.op < 0.02) continue;
+        const n = (k2) => parseFloat(a[k2]) || 0;
+        let L = null;
+        if (tag === "path" && a.d) L = trace(a.d);
+        else if (tag === "polygon" && a.points) {
+          const v = a.points.trim().split(/[\s,]+/).map(Number);
+          L = [v.flatMap((x, i) => i % 2 ? [] : [[x, v[i + 1]]])];
+        } else if (tag === "rect") {
+          const x = n("x"), y = n("y"), w = n("width"), h = n("height"), e2 = Math.min(w / 2, n("rx") || n("ry")), g = Math.min(h / 2, n("ry") || n("rx"));
+          L = trace(e2 ? `M${x + e2} ${y}H${x + w - e2}A${e2} ${g} 0 0 1 ${x + w} ${y + g}V${y + h - g}A${e2} ${g} 0 0 1 ${x + w - e2} ${y + h}H${x + e2}A${e2} ${g} 0 0 1 ${x} ${y + h - g}V${y + g}A${e2} ${g} 0 0 1 ${x + e2} ${y}Z` : `M${x} ${y}H${x + w}V${y + h}H${x}Z`);
+        } else if (tag === "circle" || tag === "ellipse") {
+          const x = n("cx"), y = n("cy"), e2 = n("r") || n("rx"), g = n("r") || n("ry");
+          L = trace(`M${x - e2} ${y}A${e2} ${g} 0 0 1 ${x + e2} ${y}A${e2} ${g} 0 0 1 ${x - e2} ${y}Z`);
+        }
+        if (!L) continue;
+        L = L.filter((q) => q.length > 1).map((q) => q.map(([x, y]) => [o.m[0] * x + o.m[2] * y + o.m[4], o.m[1] * x + o.m[3] * y + o.m[5]]));
+        if (!L.length) continue;
+        let x0 = 1 / 0, y0 = 1 / 0, x1 = -1 / 0, y1 = -1 / 0;
+        for (const q of L) for (const [x, y] of q) {
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+        P.push({ L, c: o.fill, even: o.even, op: o.op, b: [x0, y0, x1, y1] });
+      }
+      const f = P[0], e = 0.02;
+      let base = null;
+      if (f && P.length > 1 && f.L.reduce((a, q) => a + q.length, 0) < 9 && f.b[0] <= vb[0] + vb[2] * e && f.b[1] <= vb[1] + vb[3] * e && f.b[2] >= vb[0] + vb[2] * (1 - e) && f.b[3] >= vb[1] + vb[3] * (1 - e) && Math.min(...f.c) > 235) {
+        P.shift();
+        base = [255, 255, 255, 0];
+      }
+      if (!P.length) throw new Error("SVG 里没有图形");
+      let X0 = Math.max(vb[0], Math.min(...P.map((p) => p.b[0]))), Y0 = Math.max(vb[1], Math.min(...P.map((p) => p.b[1]))), X1 = Math.min(vb[0] + vb[2], Math.max(...P.map((p) => p.b[2]))), Y1 = Math.min(vb[1] + vb[3], Math.max(...P.map((p) => p.b[3])));
+      if (!(X1 > X0 && Y1 > Y0)) throw new Error("SVG 里没有图形");
+      const k = N2 / Math.max(X1 - X0, Y1 - Y0), W = Math.max(8, Math.ceil((X1 - X0) * k)), H = Math.max(8, Math.ceil((Y1 - Y0) * k)), d = Buffer.alloc(W * H * 4), cov = new Float32Array(W), Q = 4;
+      for (const p of P) {
+        const E = [];
+        for (const L of p.L) for (let i = 0; i < L.length; i++) {
+          const a = L[i], b = L[(i + 1) % L.length], y0 = (a[1] - Y0) * k, y1 = (b[1] - Y0) * k, xa = (a[0] - X0) * k, xb = (b[0] - X0) * k;
+          if (y0 !== y1) E.push(y0 < y1 ? [y0, y1, xa, xb, 1] : [y1, y0, xb, xa, -1]);
+        }
+        E.sort((a, b) => a[0] - b[0]);
+        let act = [], n = 0;
+        for (let y = Math.max(0, Math.floor((p.b[1] - Y0) * k)), ye = Math.min(H, Math.ceil((p.b[3] - Y0) * k)); y < ye; y++) {
+          cov.fill(0);
+          for (let q = 0; q < Q; q++) {
+            const Y = y + (q + 0.5) / Q;
+            while (n < E.length && E[n][0] <= Y) act.push(E[n++]);
+            act = act.filter((e2) => e2[1] > Y);
+            const X = act.map((e2) => [e2[2] + (e2[3] - e2[2]) * (Y - e2[0]) / (e2[1] - e2[0]), e2[4]]).sort((a, b) => a[0] - b[0]);
+            let w = 0;
+            for (let i = 0; i + 1 < X.length; i++) {
+              w += X[i][1];
+              if (p.even ? i % 2 : !w) continue;
+              const a = Math.max(0, X[i][0]), b = Math.min(W, X[i + 1][0]);
+              if (b <= a) continue;
+              const s = a | 0, e2 = Math.min(W - 1, b | 0);
+              if (s === e2) cov[s] += b - a;
+              else {
+                cov[s] += s + 1 - a;
+                for (let x = s + 1; x < e2; x++) cov[x]++;
+                cov[e2] += b - e2;
+              }
+            }
+          }
+          for (let x = 0; x < W; x++) {
+            if (!cov[x]) continue;
+            const a = Math.min(1, cov[x] / Q) * p.op, o = (y * W + x) * 4, A = d[o + 3] / 255, R = a + A * (1 - a);
+            for (let i = 0; i < 3; i++) d[o + i] = Math.round((p.c[i] * a + d[o + i] * A * (1 - a)) / R);
+            d[o + 3] = Math.round(R * 255);
+          }
+        }
+      }
+      return { data: d, width: W, height: H, base };
+    }
+    var SORT = (b) => b.length > 12 && b.readUInt32BE(0) === 2303741511 ? "png" : b[0] === 255 && b[1] === 216 ? "jpg" : /^\s*(<\?xml[^>]*>\s*)?<svg[\s>]/.test(b.toString("latin1", 0, 300)) ? "svg" : "";
+    var open = (b, hex) => {
+      const t = SORT(b);
+      return t === "png" ? decode(b) : t === "jpg" ? jpg(b) : t === "svg" ? hex ? raster(b.toString("utf8"), hex) : draw(b.toString("utf8")) : (() => {
+        throw new Error("不是图片");
+      })();
+    };
     var pack = (m) => {
       const n = m.w * m.nh, d = Buffer.allocUnsafeSlow(n * 3);
       for (let i = 0, a = 0, b = 0; i < n; i++, a += 4) {
@@ -4341,6 +4625,10 @@ var require_pics = __commonJS({
     function master(png, kind) {
       let { data, width: w, height: h } = png;
       if (kind === "skin") return { data, w, h: Math.round(w * 9 / 16), nh: h };
+      if (kind === "pic") {
+        const k2 = Math.min(1, 1600 / Math.max(w, h)), W2 = Math.round(w * k2), H2 = Math.round(h * k2);
+        return { data: resize(data, w, h, W2, H2), w: W2, h: H2, nh: H2 };
+      }
       if (kind === "icon") return { data, w, h, nh: h };
       let x0 = w, y0 = h, x1 = 0, y1 = 0;
       for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if (data[(y * w + x) * 4 + 3] > 90) {
@@ -4364,6 +4652,31 @@ var require_pics = __commonJS({
       const cw = x1 - x0 + 1, ch = y1 - y0 + 1, k = Math.min(1, 1800 / Math.max(cw, ch)), W = Math.round(cw * k), H = Math.round(ch * k);
       return { data: resize(crop(data, w, x0, y0, cw, ch), cw, ch, W, H), w: W, h: H, nh: H };
     }
+    function card({ data, width: w, height: h, base }) {
+      let x0 = w, y0 = h, x1 = 0, y1 = 0;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (data[(y * w + x) * 4 + 3] > 40) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+      if (x1 <= x0 || y1 <= y0) throw new Error("图是空的");
+      let cw = x1 - x0 + 1, ch = y1 - y0 + 1, src = crop(data, w, x0, y0, cw, ch);
+      const k = Math.min(1, 1040 / Math.max(cw, ch));
+      if (k < 1) {
+        const a = Math.round(cw * k), b = Math.round(ch * k);
+        src = resize(src, cw, ch, a, b);
+        cw = a;
+        ch = b;
+      }
+      const p = Math.round(Math.max(cw, ch) * 0.06);
+      let W = cw + p * 2, H = ch + p * 2;
+      H = Math.max(H, Math.round(W / 2));
+      W = Math.max(W, Math.round(H / 1.35));
+      const d = Buffer.alloc(W * H * 4), X = W - cw >> 1, Y = H - ch >> 1;
+      for (let y = 0; y < ch; y++) src.copy(d, ((Y + y) * W + X) * 4, y * cw * 4, (y + 1) * cw * 4);
+      return { data: d, w: W, h: H, nh: H, base };
+    }
     function flatten(m, kind) {
       const d = m.data, cover = new Uint8Array(m.w * m.nh);
       let base = [52, 74, 80, 30];
@@ -4375,13 +4688,21 @@ var require_pics = __commonJS({
         }
         if (n && s / n < 105) base = [206, 216, 211, 24];
       }
+      if (kind === "mark") {
+        let s = 0, n = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) {
+          s += d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
+          n++;
+        }
+        base = m.base || (n && s / n > 185 ? [44, 56, 66, 0] : [255, 255, 255, 0]);
+      }
       m.alpha = new Uint8Array(m.w * m.nh);
       for (let i = 0, p = 0; i < d.length; i += 4, p++) {
         const a = d[i + 3] / 255, y = (p / m.w | 0) / m.nh;
         cover[p] = a > 0.5 ? 1 : 0;
         m.alpha[p] = d[i + 3];
         if (a < 1) {
-          d[i] = d[i] * a + (base[0] - 22 * y) * (1 - a);
+          d[i] = d[i] * a + (base[0] - (base[3] && 22) * y) * (1 - a);
           d[i + 1] = d[i + 1] * a + (base[1] - base[3] * y) * (1 - a);
           d[i + 2] = d[i + 2] * a + (base[2] - base[3] * y) * (1 - a);
           d[i + 3] = 255;
@@ -4462,13 +4783,13 @@ var require_pics = __commonJS({
     var ROWS = [2, 3, 3, 4, 4, 5];
     var LIT = [0, 0, 0.07, 0.15, 0.26, 0.4];
     var SAT = [0, 0, 0.12, 0.3, 0.55, 1];
-    var DENSE = { skin: 1.9, set: 1.4, art: 1.4 };
+    var DENSE = { skin: 1.9, pic: 1.9, set: 1.4, art: 1.4 };
     function plan(m, way, d, kind, rnd = Math.random) {
       const v = WAYS[way][d], all = { f: 1, x: 0, y: 0, w: m.w, h: m.h }, K = Array.from({ length: N }, (_, k) => k);
       if (way === "pixel" || way === "low") return K.map((k) => ({ ...all, n: Math.min(Math.max(m.w, m.h), Math.round(v * (DENSE[kind] || 1) * 1.33 ** k)) }));
       if (way === "shadow") return K.map((k) => ({ ...all, lit: LIT[k] }));
       if (way === "mosaic") {
-        const long = kind === "icon" ? 8 : kind === "skin" ? 16 : 12, cell = Math.max(m.w, m.h) / long, nx = Math.max(1, Math.round(m.w / cell)), ny = Math.max(1, Math.round(m.h / cell));
+        const long = kind === "icon" ? 8 : kind === "skin" || kind === "pic" ? 16 : 12, cell = Math.max(m.w, m.h) / long, nx = Math.max(1, Math.round(m.w / cell)), ny = Math.max(1, Math.round(m.h / cell));
         const T = [];
         for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
           const c = look(m, i * m.w / nx, j * m.h / ny, m.w / nx, m.h / ny);
@@ -4479,9 +4800,9 @@ var require_pics = __commonJS({
       }
       if (way === "spin") {
         const r = nest(m, [v], rnd)[0], n = ROWS[d], t = Math.floor(Math.min(r.w, r.h) / n), nx = Math.floor(r.w / t), ny = Math.floor(r.h / t), R = { f: nx * ny * t * t / (m.w * m.h), x: r.x, y: r.y, w: nx * t, h: ny * t };
-        const turn = Array.from({ length: nx * ny }, () => 1 + Math.floor(rnd() * 3)), ord = turn.map((_, i) => [rnd(), i]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+        const turn2 = Array.from({ length: nx * ny }, () => 1 + Math.floor(rnd() * 3)), ord = turn2.map((_, i) => [rnd(), i]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
         return K.map((k) => {
-          const q = [...turn];
+          const q = [...turn2];
           for (const i of ord.slice(0, Math.round(ord.length * k * 0.18))) q[i] = 0;
           return { ...R, nx, ny, turn: q };
         });
@@ -4535,8 +4856,8 @@ var require_pics = __commonJS({
         for (let c = 0; c < 3; c++) d[i + c] = bg[c] * (1 - a) + (12 + d[i + c] * L.lit) * a;
       }
       else if (way === "mosaic") {
-        const open = new Set(L.open);
-        for (let j = 0; j < L.ny; j++) for (let i = 0; i < L.nx; i++) if (!open.has(j * L.nx + i)) {
+        const open2 = new Set(L.open);
+        for (let j = 0; j < L.ny; j++) for (let i = 0; i < L.nx; i++) if (!open2.has(j * L.nx + i)) {
           const a = Math.round(i * W / L.nx), b = Math.round((i + 1) * W / L.nx), t = Math.round(j * H / L.ny), u = Math.round((j + 1) * H / L.ny), c = mean(m, a, t, b, u);
           for (let y = t; y < u; y++) for (let x = a; x < b; x++) {
             const q = (y * W + x) * 4;
@@ -4586,12 +4907,13 @@ var require_pics = __commonJS({
       process.on("disconnect", () => process.exit());
       for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => {
       });
-      const dir = process.env.GZKD_CACHE, keep = /* @__PURE__ */ new Map();
+      const dir = process.env.GZKD_CACHE, WS = process.env.GZKD_WS, keep = /* @__PURE__ */ new Map();
       const gc = global.gc || (() => {
       });
       const get = async (urls) => {
         let err;
         for (const u of urls) {
+          if (/^@[0-9a-f]{40}$/.test(u)) return fs.readFileSync(path.join(WS, u.slice(1)));
           const file = dir && path.join(dir, crypto.createHash("sha1").update(u).digest("hex") + ".png");
           try {
             const b = fs.readFileSync(file);
@@ -4600,9 +4922,9 @@ var require_pics = __commonJS({
           }
           try {
             const real = process.env.PIC_PROXY ? process.env.PIC_PROXY + encodeURIComponent(u) : u;
-            const r = await fetch(real, { signal: AbortSignal.timeout(15e3), headers: { "user-agent": "guanzhongkuidao/1.0 (Dota 2 fan guessing game)" } });
+            const r = await fetch(real, { signal: AbortSignal.timeout(15e3), headers: { "user-agent": "kejianyiban/1.13 (picture guessing party game)" } });
             const b = Buffer.from(await r.arrayBuffer());
-            if (!r.ok || b.readUInt32BE(0) !== 2303741511) throw new Error(`${r.status} 不是图片`);
+            if (!r.ok || !SORT(b)) throw new Error(`${r.status} 不是图片`);
             if (file) try {
               fs.writeFileSync(file + ".tmp", b);
               fs.renameSync(file + ".tmp", file);
@@ -4617,8 +4939,10 @@ var require_pics = __commonJS({
       };
       let count = 0;
       const jobs = {
-        async load({ id, urls, kind, f0, step, way = "crop", d = 2 }) {
-          const m = flatten(master(decode(await get(urls)), kind), kind), levels = way === "crop" ? pick(m, f0, step) : plan(m, way, d, kind), k = pack(m);
+        async load({ id, urls, kind, hex, f0, step, way = "crop", d = 2 }) {
+          const g = open(await get(urls), hex);
+          if (Math.max(g.width, g.height) < 60) throw new Error("图片太小，看不清");
+          const m = flatten(kind === "mark" ? card(g) : master(g, kind), kind), levels = way === "crop" ? pick(m, f0, step) : plan(m, way, d, kind === "mark" ? "logo" : kind), k = pack(m);
           if (way === "shadow") k.alpha = m.alpha;
           keep.set(id, { m: k, levels, way, enc: /* @__PURE__ */ new Map() });
           return { w: m.w, h: m.h, levels: levels.map(({ f, x, y, w, h }) => ({ f, x, y, w, h })) };
@@ -4680,13 +5004,19 @@ var require_pics = __commonJS({
         } catch {
           cache = null;
         }
+        const ws = this.ws = path.join(cache || require("os").tmpdir(), "ws");
+        try {
+          fs.rmSync(ws, { recursive: true, force: true });
+          fs.mkdirSync(ws, { recursive: true });
+        } catch {
+        }
         this.n = 0;
         this.wait = /* @__PURE__ */ new Map();
         this.boot = () => {
           const w = this.w = fork(file, [], {
             serialization: "advanced",
             execArgv: ["--expose-gc", "--max-old-space-size=110", "--max-semi-space-size=2"],
-            env: { ...process.env, GZKD_PICS: "1", GZKD_CACHE: cache || "", MALLOC_ARENA_MAX: "2", MALLOC_MMAP_THRESHOLD_: "262144", MALLOC_TRIM_THRESHOLD_: "262144" }
+            env: { ...process.env, GZKD_PICS: "1", GZKD_CACHE: cache || "", GZKD_WS: ws, MALLOC_ARENA_MAX: "2", MALLOC_MMAP_THRESHOLD_: "262144", MALLOC_TRIM_THRESHOLD_: "262144" }
           });
           w.on("message", ({ n, r, e }) => {
             const p = this.wait.get(n);
@@ -4736,7 +5066,7 @@ var require_pics = __commonJS({
         });
       }
     };
-    module2.exports = { isPics: isPics2, decode, pack, cut, Pics: Pics2, resize, crop, master, flatten, pick, sizeOf, plan, paint, WAYS };
+    module2.exports = { isPics: isPics2, decode, pack, cut, Pics: Pics2, resize, crop, master, flatten, pick, sizeOf, plan, paint, WAYS, open, raster, draw, card, jpg, sniff: SORT };
   }
 });
 
@@ -8606,6 +8936,20 @@ var require_room = __commonJS({
     var LEVELS = { rookie: 1, easy: 0.07, normal: 0.05, hard: 0.03, hell: 0.03, insane: 0.01 };
     var RANK = Object.keys(LEVELS);
     var STAGE = 0.15;
+    var PLAIN = { rookie: 1, easy: 0.2, normal: 0.15, hard: 0.1, hell: 0.1, insane: 0.05 };
+    var SRC = {
+      l: (k) => [`https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${k}.jpg`],
+      m: (k) => [`https://raw.githubusercontent.com/MurkyYT/cs2-map-icons/c262fb35079d8f567ab2105392985d465efdd1fd/images/thumbs/${k}`, `https://cdn.jsdelivr.net/gh/MurkyYT/cs2-map-icons@c262fb35079d8f567ab2105392985d465efdd1fd/images/thumbs/${k}`],
+      e: (k) => [`https://community.akamai.steamstatic.com/economy/image/${k}`, `https://community.steamstatic.com/economy/image/${k}`],
+      c: (k) => [`https://cdn.jsdelivr.net/gh/filippofilip95/car-logos-dataset@v2.9.0/logos/optimized/${k}.png`, `https://raw.githubusercontent.com/filippofilip95/car-logos-dataset/v2.9.0/logos/optimized/${k}.png`],
+      g: (k) => [2, 1, 3].map((i) => `https://t${i}.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&size=256&url=https://${k}`),
+      d: (k) => [`https://raw.githubusercontent.com/detain/svg-logos/b02ee1ac30c7ff4757278337c95588b01ed0954b/svg/${k[0]}/${k}.svg`],
+      s: (k) => [`https://cdn.jsdelivr.net/npm/simple-icons@16.42.0/icons/${k}.svg`, `https://unpkg.com/simple-icons@16.42.0/icons/${k}.svg`],
+      w: (k) => [`https://flagcdn.com/w1280/${k}.png`, `https://flagcdn.com/w640/${k}.png`],
+      "@": (k) => ["@" + k]
+      // 题包里的图，在服务器本地
+    };
+    var MAX = 12;
     var WHAT = { hero: "英雄", item: "物品", ability: "技能", team: "战队" };
     var HOST = "https://cdn.cloudflare.steamstatic.com/apps/dota2/";
     var ALT = "https://cdn.akamai.steamstatic.com/apps/dota2/";
@@ -8640,8 +8984,10 @@ var require_room = __commonJS({
     var same = (v) => nick(v).normalize("NFKC").toLowerCase().replace(/[\s\p{C}]/gu, "");
     var any = (a) => a[Math.random() * a.length | 0];
     var Room = class {
-      constructor(code, { pack, names, pics, onEmpty, wait = 1 }) {
-        Object.assign(this, { code, pack, names, pics, onEmpty, wait });
+      constructor(code, { pack, names, pics, onEmpty, wait = 1, shelf = /* @__PURE__ */ new Map() }) {
+        Object.assign(this, { code, pack, names, pics, onEmpty, wait, shelf });
+        this.more = new Map((pack.more || []).map((b) => [b.id, b]));
+        this.packs = /* @__PURE__ */ new Map();
         this.players = [];
         this.host = null;
         this.phase = "lobby";
@@ -8664,7 +9010,7 @@ var require_room = __commonJS({
       /* ---- 进出 ---- */
       add(name, send, { av, vow } = {}) {
         const nm = nick(name);
-        const c = [0, 1, 2, 3, 4, 5, 6, 7].find((c2) => !this.players.some((p2) => p2.c === c2)) ?? 0;
+        const c = Array.from({ length: MAX }, (_, i) => i).find((c2) => !this.players.some((p2) => p2.c === c2)) ?? 0;
         const p = { id: id(4), token: id(12), name: nm, c, send, on: true, score: 0, time: 0, wrong: 0, guessed: /* @__PURE__ */ new Set(), rank: 0, sec: 0, out: false, gain: 0, first: 0, right: 0, solo: 0, dmg: 0, claw: 0, ready: false, here: true, ...fresh(), aw: [], stamps: [], av: this.face(av), vow: tidy(vow), line: "" };
         p.line = p.vow || any(VOWS);
         this.players.push(p);
@@ -8723,6 +9069,30 @@ var require_room = __commonJS({
       heir() {
         if (!this.p(this.host)?.on) this.host = (this.players.find((p) => p.on) || this.players[0])?.id ?? null;
       }
+      /* ---- 题包 ---- */
+      /** 除 Dota 以外的题库：内置的、工坊上架的、有人带进来的 */
+      extra(id2) {
+        return this.more.get(id2) || this.packs.get(id2) || this.shelf.get(id2);
+      }
+      bring(p, k) {
+        for (const [id2, x] of this.packs) if (x.by === k.by && x.n === k.n) this.toss(id2);
+        if (this.packs.size >= 6) return "一个房间最多放 6 个题包，先移除一个";
+        k.owner = p.id;
+        this.packs.set(k.id, k);
+        this.set.banks = [...this.set.banks.filter((b) => b !== k.id), k.id];
+        this.sys(`${p.name} 带来了题包「${k.n}」，${k.items.length} 个答案`);
+        this.push();
+        return "";
+      }
+      toss(id2) {
+        const k = this.packs.get(id2);
+        if (!k) return;
+        if (this.q?.cat === id2 && this.phase !== "lobby") return;
+        this.packs.delete(id2);
+        this.set.banks = this.set.banks.filter((b) => b !== id2);
+        if (!this.set.banks.length) this.set.banks = ["hero"];
+        k.free?.();
+      }
       idle() {
         clearTimeout(this.dead);
         if (!this.players.some((p) => p.on)) {
@@ -8738,6 +9108,7 @@ var require_room = __commonJS({
         this.next?.then((q) => this.drop(q), () => {
         });
         this.next = null;
+        for (const id2 of [...this.packs.keys()]) this.toss(id2);
         this.onEmpty?.();
       }
       p(i) {
@@ -8760,12 +9131,14 @@ var require_room = __commonJS({
           rep: this.phase === "over" || this.phase === "lobby" ? this.rep : null,
           rosh: this.rosh && !home && { hp: this.rosh.hp, max: this.rosh.max, team: this.rosh.team, tmax: this.rosh.tmax, last: this.rosh.last, hit: CLAW, next: Math.max(0, this.rosh.at ? this.rosh.at - this.now() : this.rosh.left) },
           // 别人的宣言不下发，只有结算时第一名的那句会发给全场
+          packs: [...this.packs.values()].map((k) => ({ id: k.id, n: k.n, by: k.by, d: k.d, count: k.items.length, owner: k.owner })),
           cer: this.cer && !home && (this.phase === "award" || this.phase === "over") ? { ...this.cer.now, left: Math.max(0, this.cer.until - Date.now()) } : null,
           due: this.due ? Math.max(1, this.due - Date.now()) : 0,
           // 还有多久把没回房间的人算作离开
           paused: z ? { back: z.back ? Math.max(0, z.back - Date.now()) : 0 } : null,
           q: q && (live || show) ? {
             id: q.id,
+            bank: q.bank,
             cat: q.cat,
             kind: q.kind,
             way: q.way,
@@ -8819,6 +9192,15 @@ var require_room = __commonJS({
         if (m.t === "ready") {
           if (this.inside(p)) {
             p.ready = !!m.v;
+            this.push();
+          }
+          return;
+        }
+        if (m.t === "toss") {
+          const k = this.packs.get(m.id);
+          if (k && this.inside(p) && (host || k.owner === p.id)) {
+            this.toss(m.id);
+            this.sys(`题包「${k.n}」移除了`);
             this.push();
           }
           return;
@@ -8897,8 +9279,8 @@ var require_room = __commonJS({
         if (k === "mode" && ["rank", "award", "rosh"].includes(v)) s.mode = v;
         if (k === "boss" && (v === 0 || int(v, 50, 2e4))) s.boss = v;
         if (k === "team" && int(v, 20, 2e4)) s.team = v;
-        for (const [n, all] of [["banks", BANKS], ["looks", LOOKS], ["ways", WAYS]]) if (k === n && Array.isArray(v)) {
-          const t = Object.keys(all).filter((x) => v.includes(x));
+        for (const [n, all] of [["banks", [...Object.keys(BANKS), ...this.more.keys(), ...this.shelf.keys(), ...this.packs.keys()]], ["looks", Object.keys(LOOKS)], ["ways", Object.keys(WAYS)]]) if (k === n && Array.isArray(v)) {
+          const t = all.filter((x) => v.includes(x));
           if (t.length) s[n] = t;
         }
         if (k === "rounds" && int(v, 1, 50)) s.rounds = v;
@@ -8916,8 +9298,8 @@ var require_room = __commonJS({
         return keys.at(-1);
       }
       choose() {
-        const s = this.set, pk = this.pack, bank = this.draw(s.banks, BANKS), d = RANK.indexOf(s.level);
-        const pool = bank === "hero" ? pk.heroes : bank === "pro" ? pk.teams : bank === "ability" ? pk.abilities.filter((x) => x.g !== "old") : bank === "old" ? [...pk.items, ...pk.abilities].filter((x) => x.g === "old") : pk.items.filter((x) => x.g === bank);
+        const s = this.set, pk = this.pack, on = s.banks.filter((b) => BANKS[b] || this.extra(b)), use = on.length ? on : ["hero"], bank = this.draw(use, Object.fromEntries(use.map((b) => [b, BANKS[b] || Math.max(1, Math.min(3, Math.sqrt(this.extra(b).items.length) / 5))]))), d = RANK.indexOf(s.level), mo = BANKS[bank] ? null : this.extra(bank);
+        const pool = mo ? mo.items : bank === "hero" ? pk.heroes : bank === "pro" ? pk.teams : bank === "ability" ? pk.abilities.filter((x) => x.g !== "old") : bank === "old" ? [...pk.items, ...pk.abilities].filter((x) => x.g === "old") : pk.items.filter((x) => x.g === bank);
         const tag = (x) => bank + ":" + (x.h ? "a:" : "") + x.k;
         let free = pool.filter((x) => !this.used.has(tag(x)));
         if (!free.length) {
@@ -8926,8 +9308,11 @@ var require_room = __commonJS({
         }
         const a = any(free);
         this.used.add(tag(a));
-        const q = { a, d, way: "crop", f0: LEVELS[s.level], skin: "", of: "" };
-        if (bank === "hero") this.look(q, this.draw(s.looks, LOOKS));
+        const q = { a, d, way: "crop", f0: LEVELS[s.level], skin: "", of: "", bank: mo ? bank : "dota" };
+        if (mo) {
+          const [u, t = "", hex = ""] = any(a.p), c = u[0];
+          Object.assign(q, { cat: bank, kind: c === "@" ? t : mo.kind, urls: SRC[c](u.slice(1)), hex, skin: bank === "lol" ? t : "", of: bank === "csskin" ? t : "" });
+        } else if (bank === "hero") this.look(q, this.draw(s.looks, LOOKS));
         else if (bank === "pro") {
           const [t, p, n] = any(a.pics);
           Object.assign(q, { cat: "team", kind: t === "ls" ? "skin" : "logo", of: n, urls: t === "ls" ? urls.skin(p) : urls.logo(p) });
@@ -8942,6 +9327,8 @@ var require_room = __commonJS({
         if (q.way === "crop") {
           if (!d && bank === "hero") Object.assign(q, { kind: "icon", skin: "", urls: urls.face(a.k) });
           if (q.kind === "icon") q.f0 = Math.max(q.f0, q.cat === "item" ? 0.03 : 0.02);
+          else if (q.kind === "logo" && mo) q.f0 = Math.max(q.f0, 0.02);
+          if (q.kind === "mark" || bank === "flag") q.f0 = PLAIN[s.level];
         }
         return q;
       }
@@ -8964,7 +9351,7 @@ var require_room = __commonJS({
           const q = this.choose();
           q.id = id(10);
           try {
-            Object.assign(q, await this.pics.load({ id: q.id, urls: q.urls, kind: q.kind, way: q.way, d: q.d, f0: q.f0, step: this.set.grow === "each" ? 0.01 : 0.1 }));
+            Object.assign(q, await this.pics.load({ id: q.id, urls: q.urls, kind: q.kind, hex: q.hex, way: q.way, d: q.d, f0: q.f0, step: this.set.grow === "each" ? 0.01 : 0.1 }));
             await this.pics.pic(q.id, 0);
             return q;
           } catch (e) {
@@ -9052,7 +9439,7 @@ var require_room = __commonJS({
           this.prowl();
         }
         this.sched();
-        this.sys(`第 ${this.round} 题：猜${WHAT[q.cat]}`, "sep");
+        this.sys(`第 ${this.round} 题：猜${WHAT[q.cat] || this.extra(q.cat)?.what || "图"}`, "sep");
         this.push();
         if (q.levels[1] && (q.way !== "crop" || this.set.grow === "five")) this.pics.pic(q.id, 1).catch(() => {
         });
@@ -9204,6 +9591,8 @@ var require_room = __commonJS({
         this.guess(p, [...keys][0], msg);
       }
       book() {
+        const x = this.extra(this.q.cat);
+        if (x) return x.book || this.names[x.id];
         return this.names[this.q.cat + (this.set.banks.includes("old") && /item|ability/.test(this.q.cat) ? "Old" : "")];
       }
       // 勾了历史版本，才认已经移除的名字
@@ -9476,7 +9865,7 @@ var require_room = __commonJS({
         return level <= this.level && !this.paused;
       }
     };
-    module2.exports = { Room, BANKS, LOOKS, WAYS, LEVELS, urls, VOWS, FACES, tidy, HP, TEAM, FAST, CLAW };
+    module2.exports = { Room, BANKS, LOOKS, WAYS, LEVELS, urls, VOWS, FACES, tidy, HP, TEAM, FAST, CLAW, MAX, SRC, PLAIN };
   }
 });
 
@@ -9631,6 +10020,109 @@ var require_names = __commonJS({
   }
 });
 
+// src/packs.js
+var require_packs = __commonJS({
+  "src/packs.js"(exports2, module2) {
+    var fs = require("fs");
+    var path = require("path");
+    var crypto = require("crypto");
+    var { Names, norm } = require_names();
+    var LIM = { items: 80, img: 7e5, body: 24e6, disk: 4e8 };
+    var text = (v, n) => [...String(v ?? "").normalize("NFC").replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ").replace(new RegExp("\\p{M}{3,}", "gu"), "").replace(/\s+/g, " ").trim()].slice(0, n).join("").trim();
+    function size(b) {
+      if (b.length > 24 && b.readUInt32BE(0) === 2303741511) return { w: b.readUInt32BE(16), h: b.readUInt32BE(20), alpha: b[25] === 6 || b[25] === 4 || b.includes("tRNS") };
+      if (b[0] !== 255 || b[1] !== 216) return null;
+      for (let p = 2; p + 9 < b.length; ) {
+        if (b[p] !== 255) {
+          p++;
+          continue;
+        }
+        const m = b[p + 1];
+        if (m === 255) {
+          p++;
+          continue;
+        }
+        if (m >= 192 && m <= 207 && m !== 196 && m !== 200 && m !== 204) return { h: b.readUInt16BE(p + 5), w: b.readUInt16BE(p + 7), alpha: false };
+        p += 2 + (m >= 208 && m <= 217 ? 0 : b.readUInt16BE(p + 2));
+      }
+      return null;
+    }
+    var Store = class {
+      constructor(dir) {
+        this.dir = dir;
+        this.ref = /* @__PURE__ */ new Map();
+        this.used = 0;
+      }
+      put(b) {
+        const k = crypto.createHash("sha1").update(b).digest("hex"), r = this.ref.get(k);
+        if (r) {
+          r.n++;
+          return k;
+        }
+        if (this.used + b.length > LIM.disk) throw new Error("服务器放不下更多题包了，等别的房间散了再试");
+        fs.writeFileSync(path.join(this.dir, k), b);
+        this.ref.set(k, { n: 1, s: b.length });
+        this.used += b.length;
+        return k;
+      }
+      drop(k) {
+        const r = this.ref.get(k);
+        if (!r || --r.n) return;
+        this.ref.delete(k);
+        this.used -= r.s;
+        fs.rm(path.join(this.dir, k), { force: true }, () => {
+        });
+      }
+      /** 读入一个题包。有问题就抛出能直接给玩家看的话 */
+      read(j, id = "ws_" + crypto.randomBytes(5).toString("hex")) {
+        if (!j || typeof j !== "object" || !Array.isArray(j.items)) throw new Error("这不是题包文件");
+        const n = text(j.n, 20), by = text(j.by, 12) || "佚名";
+        if (!n) throw new Error("题包还没起名字");
+        if (j.items.length > LIM.items) throw new Error(`一个题包最多 ${LIM.items} 张图`);
+        const M = /* @__PURE__ */ new Map(), got = [];
+        let skip = 0;
+        try {
+          for (const x of j.items) {
+            const cn = text(x?.a, 20), key = norm(cn);
+            if (!key) {
+              skip++;
+              continue;
+            }
+            const m = /^data:image\/(?:png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(String(x.img || "")), b = m && Buffer.from(m[1], "base64"), z = b && b.length <= LIM.img && size(b);
+            if (!z || Math.min(z.w, z.h) < 32 || Math.max(z.w, z.h) > 1600) {
+              skip++;
+              continue;
+            }
+            const k = this.put(b);
+            got.push(k);
+            const e = M.get(key) || { k: id + "_" + M.size, cn, en: cn, al: [], py: [], p: [] };
+            M.set(key, e);
+            e.p.push(["@" + k, z.alpha ? "logo" : "pic"]);
+            for (const a of (Array.isArray(x.al) ? x.al : []).slice(0, 6)) {
+              const t = text(a, 20);
+              if (norm(t) && !e.al.includes(t) && norm(t) !== key) e.al.push(t);
+            }
+          }
+          if (M.size < 2) throw new Error("题包里至少要有 2 个不同的答案，并且每张图都写了答案");
+        } catch (e) {
+          got.forEach((k) => this.drop(k));
+          throw e;
+        }
+        const items = [...M.values()], own = /* @__PURE__ */ new Map();
+        for (const e of items) own.set(norm(e.cn), e.k);
+        for (const e of items) e.al = e.al.filter((a) => {
+          const k = norm(a);
+          if (own.has(k) && own.get(k) !== e.k) return false;
+          own.set(k, e.k);
+          return true;
+        });
+        return { id, n, by, d: text(j.d, 40), what: n, kind: "pic", items, pics: got.length, skip, book: new Names(items), free: () => got.forEach((k) => this.drop(k)) };
+      }
+    };
+    module2.exports = { Store, LIM, size };
+  }
+});
+
 // src/net.js
 var require_net = __commonJS({
   "src/net.js"(exports2, module2) {
@@ -9755,7 +10247,7 @@ function main() {
     process.exit(1);
   }
   const http = require("http"), fs = require("fs"), path = require("path"), crypto = require("crypto"), { spawn } = require("child_process"), { WebSocketServer } = require_ws();
-  const { Room, VOWS } = require_room(), { Names, teach } = require_names(), { Net } = require_net();
+  const { Room, VOWS, MAX } = require_room(), { Store, LIM } = require_packs(), { Names, teach } = require_names(), { Net } = require_net();
   const DIR = __dirname, hosted = !!process.env.PORT, pack = JSON.parse(fs.readFileSync(path.join(DIR, "pack.json")));
   if (pack.zh) teach(pack.zh);
   if (!pack.abilities) {
@@ -9763,11 +10255,36 @@ function main() {
     process.exit(1);
   }
   const live = (L) => L.filter((x) => x.g !== "old"), names = { hero: new Names(pack.heroes), item: new Names(live(pack.items)), itemOld: new Names(pack.items), ability: new Names(live(pack.abilities), true), abilityOld: new Names(pack.abilities, true), team: new Names(pack.teams) };
+  for (const b of pack.more || []) names[b.id] = new Names(b.id === "lol" ? b.items.map((x) => ({ ...x, skins: x.p.filter((p) => p[1]).map((p) => [p[0], p[1]]) })) : b.items);
   const slim = (L) => L.map(({ k, cn, en, al, py, h, g }) => ({ k, cn, en, al, py, ...h ? { h } : {}, ...g === "old" ? { old: 1 } : {} }));
-  const list = JSON.stringify({ ver: pack.ver, vows: VOWS, hero: slim(pack.heroes), item: slim(pack.items), ability: slim(pack.abilities), team: slim(pack.teams) });
-  const pics = new Pics(__filename, path.join(DIR, "cache")), rooms = /* @__PURE__ */ new Map();
+  const list = JSON.stringify({ ver: pack.ver, vows: VOWS, hero: slim(pack.heroes), item: slim(pack.items), ability: slim(pack.abilities), team: slim(pack.teams), more: (pack.more || []).map(({ id, g, n, d, ask, tag, ph, items }) => ({ id, g, n, d, ask, tag, ph, count: items.length, pics: items.reduce((a, x) => a + x.p.length, 0), list: slim(items) })) });
+  const pics = new Pics(__filename, path.join(DIR, "cache")), rooms = /* @__PURE__ */ new Map(), store = new Store(pics.ws), shelf = /* @__PURE__ */ new Map();
+  for (const d of [DIR, path.join(DIR, "workshop")]) {
+    let L = [];
+    try {
+      L = fs.readdirSync(d).filter((f) => f.endsWith(".tibao.json")).sort();
+    } catch {
+    }
+    for (const f of L) try {
+      const id = "st_" + crypto.createHash("sha1").update(f).digest("hex").slice(0, 10), k = store.read(JSON.parse(fs.readFileSync(path.join(d, f), "utf8")), id);
+      shelf.set(id, k);
+      console.log(`题包「${k.n}」已上架，${k.items.length} 个答案${k.skip ? `，${k.skip} 张图有问题没收` : ""}`);
+    } catch (e) {
+      console.error(`题包 ${f} 没有上架：${e.message}`);
+    }
+  }
+  const brief = (k) => ({ id: k.id, n: k.n, by: k.by, d: k.d, count: k.items.length, pics: k.pics });
   const html = path.join(DIR, "index.html");
-  let net = null;
+  let net = null, gate = Promise.resolve();
+  const sweep = (() => {
+    try {
+      require("v8").setFlagsFromString("--expose-gc");
+      return require("vm").runInNewContext("gc");
+    } catch {
+      return () => {
+      };
+    }
+  })();
   const local = (q) => ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(q.socket.remoteAddress) && !q.headers["cf-connecting-ip"] && !q.headers["x-forwarded-for"] && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(q.headers.host || "");
   const send = (r, code2, type, body, h = {}) => {
     r.writeHead(code2, { "content-type": type, "x-content-type-options": "nosniff", ...h });
@@ -9783,10 +10300,78 @@ function main() {
         net.open();
         return send(r, 200, "text/plain", "ok");
       }
+      if (u === "/pack" && q.method === "POST") {
+        const room = rooms.get(String(q.headers["x-room"] || "")), p = room?.players.find((x) => x.token === q.headers["x-token"]), no = (c, t) => send(r, c, "application/json", JSON.stringify({ err: t }), { connection: "close" });
+        if (!p || !room.inside(p)) {
+          q.resume();
+          return no(403, "只有在房间里、开局之前才能带题包");
+        }
+        if (p.busy) {
+          q.resume();
+          return no(429, "上一个题包还在传，等一下");
+        }
+        p.busy = true;
+        try {
+          const tmp = path.join(pics.ws, "up_" + crypto.randomBytes(6).toString("hex")), f = await fs.promises.open(tmp, "w");
+          let k;
+          try {
+            let n = 0;
+            try {
+              for await (const c of q) {
+                n += c.length;
+                if (n > LIM.body) {
+                  q.destroy();
+                  throw new Error("题包太大了，最多 24 MB");
+                }
+                await f.write(c);
+              }
+            } finally {
+              await f.close();
+            }
+            k = await (gate = gate.catch(() => {
+            }).then(() => new Promise((ok) => setTimeout(ok, 60))).then(() => {
+              let j;
+              try {
+                j = JSON.parse(fs.readFileSync(tmp, "utf8"));
+              } catch {
+                throw new Error("题包文件坏了，打不开");
+              }
+              try {
+                return store.read(j);
+              } finally {
+                j = null;
+                setTimeout(sweep, 20);
+              }
+            }));
+          } finally {
+            fs.rm(tmp, { force: true }, () => {
+            });
+          }
+          if (!room.players.includes(p) || !room.inside(p)) {
+            k.free();
+            return no(403, "已经开局了，这局用不上");
+          }
+          const e = room.bring(p, k);
+          if (e) {
+            k.free();
+            return no(400, e);
+          }
+          return send(r, 200, "application/json", JSON.stringify({ ok: brief(k), skip: k.skip }));
+        } catch (e) {
+          return no(400, e.message);
+        } finally {
+          p.busy = false;
+        }
+      }
       if (q.method !== "GET" && q.method !== "HEAD") return send(r, 405, "text/plain", "no");
       if (u === "/" || u === "/index.html") return send(r, 200, "text/html; charset=utf-8", fs.readFileSync(html), { "cache-control": "no-cache" });
       if (u === "/font.woff2") return send(r, 200, "font/woff2", fs.readFileSync(path.join(DIR, "font.woff2")), { "cache-control": "max-age=604800" });
       if (u === "/names.json") return send(r, 200, "application/json; charset=utf-8", list, { "cache-control": "no-cache" });
+      if (u === "/workshop.json") return send(r, 200, "application/json; charset=utf-8", JSON.stringify([...shelf.values()].map(brief)), { "cache-control": "no-cache" });
+      if (m = u.match(/^\/book\/([A-Z0-9]{4})\/((?:ws|st)_[0-9a-f]{10})\.json$/)) {
+        const k = rooms.get(m[1])?.packs.get(m[2]) || shelf.get(m[2]);
+        return k ? send(r, 200, "application/json; charset=utf-8", JSON.stringify(slim(k.items)), { "cache-control": "private, max-age=3600" }) : send(r, 404, "text/plain", "no");
+      }
       if (m = u.match(/^\/pic\/([0-9a-f]{20})\/(full|\d{1,2})\.jpg$/)) {
         const lv = m[2] === "full" ? "full" : +m[2];
         for (const room of rooms.values()) if (room.allow(m[1], lv)) {
@@ -9842,7 +10427,7 @@ function main() {
       }
       if (m.t === "create") {
         if (rooms.size >= 20) return out({ t: "err", msg: "房间太多了，稍后再试" });
-        const c = code(), rm = new Room(c, { pack, names, pics, onEmpty: () => rooms.delete(c), wait: +process.env.GZKD_WAIT || 1 });
+        const c = code(), rm = new Room(c, { pack, names, pics, shelf, onEmpty: () => rooms.delete(c), wait: +process.env.GZKD_WAIT || 1 });
         rooms.set(c, rm);
         const p = rm.add(m.name, () => {
         }, m);
@@ -9864,7 +10449,7 @@ function main() {
           sit(rm, twin);
           return rm.back(twin, out);
         }
-        if (rm.players.length >= 8) return out({ t: "err", code: "full", msg: "房间满了，最多 8 个人" });
+        if (rm.players.length >= MAX) return out({ t: "err", code: "full", msg: `房间满了，最多 ${MAX} 个人` });
         if (twin) return out({ t: "err", code: "name", msg: `「${twin.name}」这个名字房间里有人用了，换一个名字再进` });
         const p = rm.add(m.name, () => {
         }, m);
@@ -9897,10 +10482,10 @@ function main() {
   });
   srv.on("listening", () => {
     const url = `http://localhost:${port}/`;
-    if (hosted) return console.log("管中窥刀已启动，端口", port);
+    if (hosted) return console.log("可见一斑已启动，端口", port);
     net = new Net(path.join(DIR, "tools"), port);
     console.log(`
-  管中窥刀已经在这台电脑上运行：${url}
+  可见一斑已经在这台电脑上运行：${url}
   浏览器没有自动打开的话，把上面的网址粘贴进去。
   玩的时候不要关这个窗口。
 `);
