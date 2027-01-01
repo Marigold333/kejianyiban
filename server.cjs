@@ -4354,6 +4354,13 @@ var require_pics = __commonJS({
         x1 = w - 1;
         y1 = h - 1;
       }
+      if (kind === "set") {
+        const add = Math.min(w, Math.round((y1 - y0 + 1) * 0.62)) - (x1 - x0 + 1);
+        if (add > 0) {
+          x0 = Math.max(0, Math.min(x0 - (add >> 1), w - (x1 - x0 + 1) - add));
+          x1 = Math.min(w - 1, x0 + Math.round((y1 - y0 + 1) * 0.62) - 1);
+        }
+      }
       const cw = x1 - x0 + 1, ch = y1 - y0 + 1, k = Math.min(1, 1800 / Math.max(cw, ch)), W = Math.round(cw * k), H = Math.round(ch * k);
       return { data: resize(crop(data, w, x0, y0, cw, ch), cw, ch, W, H), w: W, h: H, nh: H };
     }
@@ -4465,7 +4472,7 @@ var require_pics = __commonJS({
             const { m } = k;
             const r = level === "full" ? { x: 0, y: 0, w: m.w, h: m.h } : k.levels[level], sy = m.nh / m.h;
             let w = r.w, y = Math.round(r.y * sy), h = Math.max(4, Math.min(m.nh - y, Math.round(r.h * sy))), d = cut(m, r.x, y, w, h);
-            if (m.w < 200) {
+            if (m.w < 200 || level !== "full" && w * h < 4e4) {
               const p = new PNG({ width: w, height: h });
               d.copy(p.data);
               b = PNG.sync.write(p);
@@ -8416,18 +8423,28 @@ var require_ws = __commonJS({
   }
 });
 
+// src/vows.js
+var require_vows = __commonJS({
+  "src/vows.js"(exports2, module2) {
+    module2.exports = ["就这？我还没认真呢", "建议各位先去测个视力", "5% 的图我都嫌多", "你们是来猜图的，还是来看图的？", "承让承让，下次我闭一只眼", "这局我是单手打的字", "别难过，第二名也是名", "图还没加载完我就知道了", "回去把英雄图鉴抄三遍", "我随便蒙的，你们呢？", "谢谢大家陪我练手", "再来一局，结果也一样", "刚才谁说要赢我的？出来", "键盘借我擦擦，全是你们的眼泪", "高手寂寞，散了吧", "友谊第一，我也第一"];
+  }
+});
+
 // src/room.js
 var require_room = __commonJS({
   "src/room.js"(exports2, module2) {
     var crypto = require("crypto");
+    var VOWS = require_vows();
     var id = (n) => crypto.randomBytes(n).toString("hex");
-    var TYPES = { skin: 3, art: 1.4, shop: 2, neutral: 0.8 };
+    var TYPES = { skin: 2, set: 2.4, art: 0.8, shop: 2, neutral: 0.8 };
     var SIZE = { p3: 0.03, p5: 0.05, p7: 0.07 };
     var HOST = "https://cdn.cloudflare.steamstatic.com/apps/dota2/";
     var ALT = "https://cdn.akamai.steamstatic.com/apps/dota2/";
     var VPK = "https://dotabase.dillerm.io/dota-vpk/panorama/images/";
     var urls = {
       skin: (p) => [`${VPK}loadingscreens/${p}.png`],
+      set: (p) => [`${VPK}econ/sets/v2/${p}_png.png`],
+      // 商店里的整身图，448×678 起，透明底
       art: (k) => [`${HOST}videos/dota_react/heroes/renders/${k}.png`, `${ALT}videos/dota_react/heroes/renders/${k}.png`],
       item: (k) => [`${HOST}images/dota_react/items/${k}.png`, `${VPK}items/${k}_png.png`]
     };
@@ -8435,6 +8452,10 @@ var require_room = __commonJS({
     var REVEAL = 9e3;
     var AWARDS = [["fast", (p) => p.first], ["right", (p) => p.right], ["solo", (p) => p.solo]];
     var EACH = 10;
+    var FACES = 16;
+    var VOW = 30;
+    var tidy = (v) => [...String(v ?? "").normalize("NFC").replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (c) => /\s/.test(c) ? " " : "").replace(new RegExp("\\p{M}{3,}", "gu"), "").replace(/\s+/g, " ").trim()].slice(0, VOW).join("").trim();
+    var any = (a) => a[Math.random() * a.length | 0];
     var Room = class {
       constructor(code, { pack, names, pics, onEmpty, wait = 1 }) {
         Object.assign(this, { code, pack, names, pics, onEmpty, wait });
@@ -8448,21 +8469,28 @@ var require_room = __commonJS({
         this.gen = 0;
         this.cer = null;
         this.done = 0;
-        this.set = { mode: "rank", types: ["skin", "art", "shop", "neutral"], rounds: 5, time: 60, tries: 0, size: "p5", grow: "five", hint: true };
+        this.crown = null;
+        this.set = { mode: "rank", types: Object.keys(TYPES), rounds: 5, time: 60, tries: 0, size: "p5", grow: "five", hint: true };
       }
       /* ---- 进出 ---- */
-      add(name, send) {
+      add(name, send, { av, vow } = {}) {
         const base = String(name || "").replace(/\s+/g, " ").trim().slice(0, 12) || "玩家";
         let nm = base, i = 2;
         while (this.players.some((p2) => p2.name === nm)) nm = base + i++;
         const c = [0, 1, 2, 3, 4, 5, 6, 7].find((c2) => !this.players.some((p2) => p2.c === c2)) ?? 0;
-        const p = { id: id(4), token: id(12), name: nm, c, send, on: true, score: 0, time: 0, wrong: 0, guessed: /* @__PURE__ */ new Set(), rank: 0, sec: 0, out: false, gain: 0, first: 0, right: 0, solo: 0, aw: [], stamps: [] };
+        const p = { id: id(4), token: id(12), name: nm, c, send, on: true, score: 0, time: 0, wrong: 0, guessed: /* @__PURE__ */ new Set(), rank: 0, sec: 0, out: false, gain: 0, first: 0, right: 0, solo: 0, aw: [], stamps: [], av: this.face(av), vow: tidy(vow), line: "" };
+        p.line = p.vow || any(VOWS);
         this.players.push(p);
         this.host ??= p.id;
         clearTimeout(this.dead);
         this.sys(`${nm} 进来了`);
         this.push();
         return p;
+      }
+      /** 头像不重复：想要的被占了，就随机给一个没人用的 */
+      face(i, self) {
+        const used = new Set(this.players.filter((p) => p !== self).map((p) => p.av));
+        return Number.isInteger(i) && i >= 0 && i < FACES && !used.has(i) ? i : any(Array.from({ length: FACES }, (_, i2) => i2).filter((i2) => !used.has(i2)));
       }
       back(p, send) {
         p.send = send;
@@ -8527,7 +8555,10 @@ var require_room = __commonJS({
           phase: this.phase,
           set: this.set,
           round: this.round,
-          players: this.players.map((x) => ({ id: x.id, name: x.name, c: x.c, on: x.on, score: x.score, time: x.time, wrong: x.wrong, rank: x.rank, sec: x.sec, out: x.out, gain: x.gain, first: x.first, right: x.right, solo: x.solo, aw: x.aw })),
+          players: this.players.map((x) => ({ id: x.id, name: x.name, c: x.c, on: x.on, score: x.score, time: x.time, wrong: x.wrong, rank: x.rank, sec: x.sec, out: x.out, gain: x.gain, first: x.first, right: x.right, solo: x.solo, aw: x.aw, av: x.av, vow: !!x.vow })),
+          vow: p.vow,
+          crown: this.phase === "over" ? this.crown : null,
+          // 别人的宣言不下发，只有结算时第一名的那句会发给全场
           cer: this.cer && (this.phase === "award" || this.phase === "over") ? { ...this.cer.now, left: Math.max(0, this.cer.until - Date.now()) } : null,
           q: q && (live || show) ? {
             id: q.id,
@@ -8566,6 +8597,15 @@ var require_room = __commonJS({
         const host = p.id === this.host;
         if (m.t === "say") return this.say(p, m.text);
         if (m.t === "leave") return this.remove(p);
+        if (m.t === "me") {
+          if (this.phase !== "lobby") return;
+          if ("vow" in m) p.vow = tidy(m.vow);
+          if ("av" in m) {
+            if (this.face(m.av, p) === m.av) p.av = m.av;
+            else this.note(p, "这个头像刚被别人选走了");
+          }
+          return this.push();
+        }
         if (!host) return;
         if (m.t === "set" && this.phase === "lobby") {
           this.config(m.k, m.v);
@@ -8615,7 +8655,7 @@ var require_room = __commonJS({
           }
           type = t;
         }
-        const hero = type === "skin" || type === "art", pool = hero ? pk.heroes : pk.items.filter((x) => x.g === type), tag = hero ? "h:" : "i:";
+        const hero = type !== "shop" && type !== "neutral", pool = hero ? pk.heroes : pk.items.filter((x) => x.g === type), tag = hero ? "h:" : "i:";
         let free = pool.filter((x) => !this.used.has(tag + x.k));
         if (!free.length) {
           pool.forEach((x) => this.used.delete(tag + x.k));
@@ -8628,6 +8668,10 @@ var require_room = __commonJS({
         if (type === "skin" && a.skins.length) {
           const [p, n] = a.skins[Math.random() * a.skins.length | 0];
           return { cat: "hero", kind: "skin", a, skin: n, f0: f, urls: urls.skin(p) };
+        }
+        if (type === "set" && a.sets?.length) {
+          const [p, n, st] = a.sets[Math.random() * a.sets.length | 0], i = Math.random() * (st.length + 1) | 0, v = i ? st[i - 1] : 0;
+          return { cat: "hero", kind: "set", a, skin: v ? `${n}（款式 ${v + 1}）` : n, f0: f, urls: urls.set(v ? `${p}_style_${v}` : p) };
         }
         return { cat: "hero", kind: "art", a, f0: f, urls: urls.art(a.k) };
       }
@@ -8660,6 +8704,8 @@ var require_room = __commonJS({
         this.next?.then((q) => this.drop(q), () => {
         });
         this.next = null;
+        this.crown = null;
+        for (const p of this.players) p.line = p.vow || any(VOWS);
         this.done = 0;
         this.cer = null;
         this.game = (this.game || 0) + 1;
@@ -8733,11 +8779,11 @@ var require_room = __commonJS({
         const msg = { t: "chat", k: "say", id: p.id, name: p.name, c: p.c, text };
         if (this.phase !== "guess") return this.all(msg);
         if (p.rank) return this.all({ ...msg, k: "in" }, (x) => x.rank);
-        const N = this.names[this.q.cat], { keys, vague } = N.read(text, this.q.a.k), no = "这条没有发出去，也不扣次数";
+        const N = this.names[this.q.cat], { keys, vague, skin } = N.read(text, this.q.a.k), no = "这条没有发出去，也不扣次数";
         if (!keys.size) {
-          const x = vague || N.near(text);
+          const x = vague || skin || N.near(text);
           if (!x) return this.all(msg);
-          return this.note(p, p.out ? "你的次数用完了，这条没有发出去" : vague ? `「${text}」对应不上唯一的名字，请打全名。${no}` : `没有「${text}」，是不是想打「${x.cn}」？${no}`);
+          return this.note(p, p.out ? "你的次数用完了，这条没有发出去" : skin ? `「${text}」里有皮肤名，答案要写英雄名。${no}` : vague ? `「${text}」对应不上唯一的名字，请打全名。${no}` : `没有「${text}」，是不是想打「${x.cn}」？${no}`);
         }
         if (p.out) return this.note(p, "你的次数用完了，带名字的消息不会发出去");
         if (keys.size > 1) return this.note(p, `一次只能猜一个。${no}`);
@@ -8831,12 +8877,18 @@ var require_room = __commonJS({
         this.drop(this.q);
         if (this.set.mode !== "award" || !this.done) {
           this.phase = "over";
+          this.boast();
           return this.push();
         }
         this.phase = "award";
         this.bonus = EACH * Math.max(1, Math.round(this.done / 5));
         this.cer = { at: -1 };
         this.award();
+      }
+      /** 第一名的胜利宣言。抢答赛同分比用时，颁奖赛同分算并列。没人得分就没有 */
+      boast() {
+        const L = [...this.players].sort((a, b) => b.score - a.score || a.time - b.time), t = L[0];
+        this.crown = t?.score > 0 ? L.filter((p) => p.score === t.score && (this.set.mode === "award" || p.time === t.time)).map(({ id: id2, name, c, av, line }) => ({ id: id2, name, c, av, line })) : null;
       }
       /** 颁奖。第 0 步公布答题得分，之后每步颁一个奖并重新排名，最后进入结算 */
       award(skip) {
@@ -8847,6 +8899,7 @@ var require_room = __commonJS({
           const was = Object.fromEntries(this.players.map((p) => [p.id, p.score])), a = AWARDS[c.at - 1];
           if (c.at > AWARDS.length) {
             this.phase = "over";
+            this.boast();
             c.now = { key: this.game + "-end", at: c.at, kind: "end", was, bonus: this.bonus };
             c.until = 0;
             return this.push();
@@ -8877,14 +8930,27 @@ var require_room = __commonJS({
         return level <= this.level;
       }
     };
-    module2.exports = { Room, TYPES, SIZE, urls };
+    module2.exports = { Room, TYPES, SIZE, urls, VOWS, FACES, tidy };
   }
 });
 
 // src/names.js
 var require_names = __commonJS({
   "src/names.js"(exports2, module2) {
-    var norm = (s) => String(s).normalize("NFKC").toLowerCase().replace(/[\s'’`"“”·•\-_.,!?，。！？、~～:：;；()（）&]/g, "");
+    var SIMP = /* @__PURE__ */ new Map();
+    var SOUND = /* @__PURE__ */ new Map();
+    var teach = (z) => {
+      const a = [...z.from], b = [...z.to];
+      a.forEach((c, i) => SIMP.set(c, b[i]));
+      for (const k in z.py) for (const c of z.py[k]) (SOUND.get(c) || SOUND.set(c, []).get(c)).push(k);
+    };
+    var simp = (s) => {
+      let o = "";
+      for (const c of s) o += SIMP.get(c) || c;
+      return o;
+    };
+    var same = (a, b) => a === b || !!SOUND.get(a)?.some((x) => SOUND.get(b)?.includes(x));
+    var norm = (s) => simp(String(s).normalize("NFKC")).toLowerCase().replace(/[\s'’`"“”·•\-_.,!?，。！？、~～:：;；()（）&]/g, "");
     var cjk = (s) => /[\u3400-\u9fff]/.test(s);
     var dist = (a, b) => {
       if (Math.abs(a.length - b.length) > 2) return 9;
@@ -8897,6 +8963,7 @@ var require_names = __commonJS({
       return p[b.length];
     };
     var CHAT = /^(g+|h+|e+m*|a+|o+|w+|z{3,}|6+|233+|ok+|lol|omg|wtf|xs|cs|nb|wc|tm|md|sb|tql|yyds|xswl|(ha)+h?|(he)+h?|gg\w{0,3})$/;
+    var bare = (n) => n.replace(/^(是不是|会不会是|不会是|应该是|可能是|我猜是|我猜|感觉是|难道是|就是|像是|好像是|猜|是|像)/, "").replace(/(吧|吗|嘛|啊|呀|呢|么|了)$/, "");
     var Names = class {
       constructor(list) {
         this.by = new Map(list.map((x) => [x.k, x]));
@@ -8924,6 +8991,10 @@ var require_names = __commonJS({
         }
         this.inside.sort((a, b) => b[0].length - a[0].length);
         this.one = list.flatMap((x) => [x.cn, ...x.al].map(norm).filter((s) => cjk(s) && s.length === 1).map((s) => [s, x.k, s === norm(x.cn)]));
+        const sk = new Set(list.flatMap((x) => [...x.skins || [], ...x.sets || []].map((s) => norm(s[1]))));
+        this.skin = sk;
+        this.skins = [...sk].join("|");
+        this.long = [...sk].filter((s) => s.length >= (cjk(s) ? 3 : 8));
         this.all = list.map((x) => [x.k, [x.cn, x.en, ...x.al].map(norm), x.py.filter((s) => s.length >= 6)]);
       }
       /** keys：提到的答案；vague：拼音缩写对应不上唯一的名字 */
@@ -8932,6 +9003,7 @@ var require_names = __commonJS({
         const whole = n, keys = /* @__PURE__ */ new Set(), e = this.exact.get(n);
         let vague = false;
         if (e) return { keys: keys.add(e) };
+        if (this.skin.has(whole)) return { keys, skin: true };
         for (const [s, k] of this.inside) if (n.includes(s)) {
           keys.add(k);
           n = n.split(s).join(" ");
@@ -8955,7 +9027,12 @@ var require_names = __commonJS({
             else return { keys, vague: true };
           }
         }
-        return { keys, vague };
+        return { keys, vague, skin: !keys.size && this.wear(whole) };
+      }
+      /** 提到皮肤名，或者「伏魔套」这样的简称 */
+      wear(n) {
+        const b = bare(n), c = b.replace(/(的?(这|那)?(套|个|款)?(套装|皮肤|至宝|身心|套))$/, "");
+        return this.skin.has(b) || this.skin.has(c) || c !== b && c.length >= 2 && this.skins.includes(c) || this.long.some((s) => n.includes(s));
       }
       /** 像是打错了某个名字，返回那个名字。对错都一样提示，不会透露答案 */
       near(text) {
@@ -8967,7 +9044,11 @@ var require_names = __commonJS({
             best = k;
           }
         };
-        if (n.length < 3 || CHAT.test(n)) return null;
+        if (CHAT.test(n)) return null;
+        for (const t of /* @__PURE__ */ new Set([n, bare(n)])) if (t.length >= 2 && cjk(t)) {
+          for (const [k, L] of this.all) for (const s of L) if (s.length === t.length && cjk(s) && [...s].every((c, i) => same(c, t[i]))) hit(k, 0.2);
+        }
+        if (n.length < 3) return best && this.by.get(best);
         for (const [k, L, py] of this.all) {
           for (const s of L) if (cjk(s)) {
             if (s.length >= 3) {
@@ -8991,7 +9072,7 @@ var require_names = __commonJS({
         return best && this.by.get(best);
       }
     };
-    module2.exports = { Names, norm };
+    module2.exports = { Names, norm, teach };
   }
 });
 
@@ -9119,10 +9200,12 @@ function main() {
     process.exit(1);
   }
   const http = require("http"), fs = require("fs"), path = require("path"), crypto = require("crypto"), { spawn } = require("child_process"), { WebSocketServer } = require_ws();
-  const { Room } = require_room(), { Names } = require_names(), { Net } = require_net();
+  const { Room, VOWS } = require_room(), { Names, teach } = require_names(), { Net } = require_net();
   const DIR = __dirname, hosted = !!process.env.PORT, pack = JSON.parse(fs.readFileSync(path.join(DIR, "pack.json")));
+  if (pack.zh) teach(pack.zh);
+  else console.error("pack.json 是旧版，请一起更新");
   const names = { hero: new Names(pack.heroes), item: new Names(pack.items) }, slim = (L) => L.map(({ k, cn, en, al, py }) => ({ k, cn, en, al, py }));
-  const list = JSON.stringify({ ver: pack.ver, hero: slim(pack.heroes), item: slim(pack.items) });
+  const list = JSON.stringify({ ver: pack.ver, vows: VOWS, hero: slim(pack.heroes), item: slim(pack.items) });
   const pics = new Pics(__filename, path.join(DIR, "cache")), rooms = /* @__PURE__ */ new Map();
   const html = path.join(DIR, "index.html");
   let net = null;
@@ -9203,7 +9286,7 @@ function main() {
         const c = code(), rm = new Room(c, { pack, names, pics, onEmpty: () => rooms.delete(c), wait: +process.env.GZKD_WAIT || 1 });
         rooms.set(c, rm);
         const p = rm.add(m.name, () => {
-        });
+        }, m);
         sit(rm, p);
         p.send = out;
         rm.push();
@@ -9219,7 +9302,7 @@ function main() {
         }
         if (rm.players.length >= 8) return out({ t: "err", code: "full", msg: "房间满了，最多 8 个人" });
         const p = rm.add(m.name, () => {
-        });
+        }, m);
         sit(rm, p);
         p.send = out;
         rm.push();
