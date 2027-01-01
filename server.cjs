@@ -8622,18 +8622,22 @@ var require_room = __commonJS({
     };
     var STEP = 5;
     var REVEAL = 9e3;
-    var HP = 250;
+    var LATE = 3e4;
+    var HP = 200;
+    var TEAM = 1e3;
     var HIT = 50;
     var CRIT = 100;
     var FAST = 5;
     var CLAW = 20;
-    var LAST = 100;
+    var BEAT = 15e3;
     var AWARDS = [["fast", (p) => p.first], ["right", (p) => p.right], ["solo", (p) => p.solo]];
     var EACH = 10;
     var FACES = 16;
     var VOW = 30;
     var tidy = (v) => [...String(v ?? "").normalize("NFC").replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (c) => /\s/.test(c) ? " " : "").replace(new RegExp("\\p{M}{3,}", "gu"), "").replace(/\s+/g, " ").trim()].slice(0, VOW).join("").trim();
-    var fresh = () => ({ seen: 0, run: 0, best: 0, quick: 0, miss: 0, fastest: null, buzzer: null, only: [], low: false });
+    var fresh = () => ({ seen: 0, run: 0, best: 0, quick: 0, miss: 0, fastest: null, buzzer: null, only: [], low: false, lead: false, slow: null, stuck: null, hasty: null, late: null, typo: 0, cold: 0, chill: 0, mute: 0, words: 0 });
+    var nick = (v) => String(v || "").replace(/\s+/g, " ").trim().slice(0, 12) || "玩家";
+    var same = (v) => nick(v).normalize("NFKC").toLowerCase().replace(/[\s\p{C}]/gu, "");
     var any = (a) => a[Math.random() * a.length | 0];
     var Room = class {
       constructor(code, { pack, names, pics, onEmpty, wait = 1 }) {
@@ -8652,15 +8656,16 @@ var require_room = __commonJS({
         this.paused = null;
         this.rosh = null;
         this.rep = null;
-        this.set = { mode: "rank", banks: ["hero", "shop", "ability"], looks: Object.keys(LOOKS), ways: Object.keys(WAYS), level: "normal", rounds: 5, time: 60, tries: 0, grow: "five", hint: true };
+        this.set = { mode: "rank", banks: ["hero", "shop", "ability"], looks: Object.keys(LOOKS), ways: Object.keys(WAYS), level: "normal", rounds: 5, time: 60, tries: 0, grow: "five", hint: true, boss: 0, team: TEAM };
+        this.beat = BEAT;
+        this.show = REVEAL;
+        this.due = 0;
       }
       /* ---- 进出 ---- */
       add(name, send, { av, vow } = {}) {
-        const base = String(name || "").replace(/\s+/g, " ").trim().slice(0, 12) || "玩家";
-        let nm = base, i = 2;
-        while (this.players.some((p2) => p2.name === nm)) nm = base + i++;
+        const nm = nick(name);
         const c = [0, 1, 2, 3, 4, 5, 6, 7].find((c2) => !this.players.some((p2) => p2.c === c2)) ?? 0;
-        const p = { id: id(4), token: id(12), name: nm, c, send, on: true, score: 0, time: 0, wrong: 0, guessed: /* @__PURE__ */ new Set(), rank: 0, sec: 0, out: false, gain: 0, first: 0, right: 0, solo: 0, dmg: 0, claw: 0, ...fresh(), aw: [], stamps: [], av: this.face(av), vow: tidy(vow), line: "" };
+        const p = { id: id(4), token: id(12), name: nm, c, send, on: true, score: 0, time: 0, wrong: 0, guessed: /* @__PURE__ */ new Set(), rank: 0, sec: 0, out: false, gain: 0, first: 0, right: 0, solo: 0, dmg: 0, claw: 0, ready: false, here: true, ...fresh(), aw: [], stamps: [], av: this.face(av), vow: tidy(vow), line: "" };
         p.line = p.vow || any(VOWS);
         this.players.push(p);
         this.host ??= p.id;
@@ -8668,6 +8673,15 @@ var require_room = __commonJS({
         this.sys(`${nm} 进来了`);
         this.push();
         return p;
+      }
+      /** 房间里同名的人 */
+      twin(name) {
+        const k = same(name);
+        return this.players.find((p) => same(p.name) === k);
+      }
+      /** 开新一局或回房间时，把已经掉线的人清掉，不占位置和名字 */
+      purge() {
+        for (const p of this.players.filter((p2) => !p2.on)) this.remove(p, "掉线太久，离开了");
       }
       /** 头像不重复：想要的被占了，就随机给一个没人用的 */
       face(i, self) {
@@ -8688,10 +8702,11 @@ var require_room = __commonJS({
         this.push();
         setTimeout(() => {
           if (p.on || !this.players.includes(p)) return;
-          if (this.phase === "lobby") return this.remove(p);
+          if (this.inside(p)) return this.remove(p);
           this.heir();
           this.check();
           this.push();
+          this.gather();
         }, 8e3 * this.wait).unref?.();
         this.idle();
       }
@@ -8702,6 +8717,7 @@ var require_room = __commonJS({
         this.sys(`${p.name} ${why}`);
         this.check();
         this.push();
+        if (this.due) this.gather();
         this.idle();
       }
       heir() {
@@ -8716,6 +8732,7 @@ var require_room = __commonJS({
       }
       destroy() {
         clearTimeout(this.timer);
+        clearTimeout(this.bite);
         this.gen++;
         this.drop(this.q);
         this.next?.then((q) => this.drop(q), () => {
@@ -8728,22 +8745,24 @@ var require_room = __commonJS({
       }
       /* ---- 广播 ---- */
       view(p) {
-        const q = this.q, live = this.phase === "guess", show = this.phase === "reveal", z = this.paused;
+        const home = this.phase === "over" && p.here, q = this.q, live = this.phase === "guess", show = this.phase === "reveal", z = this.paused;
         return {
           t: "state",
           me: p.id,
           host: this.host,
           code: this.code,
-          phase: this.phase,
+          phase: home ? "lobby" : this.phase,
           set: this.set,
           round: this.round,
-          players: this.players.map((x) => ({ id: x.id, name: x.name, c: x.c, on: x.on, score: x.score, time: x.time, wrong: x.wrong, rank: x.rank, sec: x.sec, out: x.out, gain: x.gain, first: x.first, right: x.right, solo: x.solo, dmg: x.dmg, claw: x.claw, aw: x.aw, av: x.av, vow: !!x.vow })),
+          players: this.players.map((x) => ({ id: x.id, name: x.name, c: x.c, on: x.on, score: x.score, time: x.time, wrong: x.wrong, rank: x.rank, sec: x.sec, out: x.out, gain: x.gain, first: x.first, right: x.right, solo: x.solo, dmg: x.dmg, claw: x.claw, aw: x.aw, av: x.av, vow: !!x.vow, ready: x.ready, here: x.here })),
           vow: p.vow,
-          crown: this.phase === "over" ? this.crown : null,
-          rep: this.phase === "over" ? this.rep : null,
-          rosh: this.rosh,
+          crown: this.phase === "over" && !home ? this.crown : null,
+          rep: this.phase === "over" || this.phase === "lobby" ? this.rep : null,
+          rosh: this.rosh && !home && { hp: this.rosh.hp, max: this.rosh.max, team: this.rosh.team, tmax: this.rosh.tmax, last: this.rosh.last, hit: CLAW, next: Math.max(0, this.rosh.at ? this.rosh.at - this.now() : this.rosh.left) },
           // 别人的宣言不下发，只有结算时第一名的那句会发给全场
-          cer: this.cer && (this.phase === "award" || this.phase === "over") ? { ...this.cer.now, left: Math.max(0, this.cer.until - Date.now()) } : null,
+          cer: this.cer && !home && (this.phase === "award" || this.phase === "over") ? { ...this.cer.now, left: Math.max(0, this.cer.until - Date.now()) } : null,
+          due: this.due ? Math.max(1, this.due - Date.now()) : 0,
+          // 还有多久把没回房间的人算作离开
           paused: z ? { back: z.back ? Math.max(0, z.back - Date.now()) : 0 } : null,
           q: q && (live || show) ? {
             id: q.id,
@@ -8761,7 +8780,7 @@ var require_room = __commonJS({
             W: q.w,
             H: q.h,
             left: Math.max(0, this.until - this.now()),
-            total: live ? this.set.time * 1e3 : REVEAL,
+            total: live ? this.set.time * 1e3 : this.show,
             ans: show ? { cn: q.a.cn, en: q.a.en === q.a.cn ? "" : q.a.en, skin: q.skin || "", of: q.of || "" } : null
           } : null
         };
@@ -8788,7 +8807,7 @@ var require_room = __commonJS({
         if (m.t === "say") return this.say(p, m.text);
         if (m.t === "leave") return this.remove(p);
         if (m.t === "me") {
-          if (this.phase !== "lobby") return;
+          if (!this.inside(p)) return;
           if ("vow" in m) p.vow = tidy(m.vow);
           if ("av" in m) {
             if (this.face(m.av, p) === m.av) p.av = m.av;
@@ -8796,12 +8815,24 @@ var require_room = __commonJS({
           }
           return this.push();
         }
+        if (m.t === "again") return this.again(p);
+        if (m.t === "ready") {
+          if (this.inside(p)) {
+            p.ready = !!m.v;
+            this.push();
+          }
+          return;
+        }
         if (!host) return;
-        if (m.t === "set" && this.phase === "lobby") {
+        if (m.t === "set" && this.inside(p)) {
           this.config(m.k, m.v);
           this.push();
-        } else if (m.t === "start" && this.phase === "lobby") this.start();
-        else if (m.t === "pause") this.pause();
+        } else if (m.t === "start" && this.inside(p)) {
+          const n = this.players.filter((x) => x.on && !x.here).length, w = this.waiting().length;
+          if (this.phase === "over") return this.note(p, `还有 ${n} 个人没回房间`);
+          if (w) return this.note(p, `还有 ${w} 个人没准备`);
+          this.start();
+        } else if (m.t === "pause") this.pause();
         else if (m.t === "resume") this.resume();
         else if (m.t === "next" && this.phase === "reveal") this.advance();
         else if (m.t === "skip" && this.phase === "guess") {
@@ -8811,10 +8842,6 @@ var require_room = __commonJS({
         else if (m.t === "stop" && ["guess", "reveal", "loading"].includes(this.phase)) {
           this.sys("房主提前结束了这一局");
           this.finish();
-        } else if (m.t === "lobby" && this.phase === "over") {
-          this.phase = "lobby";
-          this.rosh = null;
-          this.push();
         } else if (m.t === "kick") {
           const x = this.p(m.id);
           if (x && x !== p) {
@@ -8823,12 +8850,53 @@ var require_room = __commonJS({
           }
         }
       }
+      /** 结算后每个人自己回房间。p.here：已经回来了。回来的人看到的是房间，没回来的还在看结算 */
+      inside(p) {
+        return this.phase === "lobby" || this.phase === "over" && p.here;
+      }
+      /** 点「再来一局」：回房间，算作已准备。从第一个人点开始，30 秒内没点的算离开房间 */
+      again(p) {
+        if (this.phase !== "over" || p.here) return;
+        p.here = p.ready = true;
+        if (!this.due) {
+          clearTimeout(this.timer);
+          this.due = Date.now() + LATE * this.wait;
+          this.timer = setTimeout(() => this.sweep(), LATE * this.wait);
+        }
+        this.gather();
+      }
+      sweep() {
+        for (const p of this.players.filter((p2) => !p2.here)) {
+          p.send({ t: "kicked", msg: "30 秒没点「再来一局」，你已经离开房间" });
+          this.remove(p, "没点再来一局，离开了");
+        }
+        this.gather();
+      }
+      /** 在线的人都回来了，就正式回到房间 */
+      gather() {
+        if (this.phase !== "over") return;
+        if (!this.players.some((p) => p.here)) {
+          clearTimeout(this.timer);
+          this.due = 0;
+          return this.push();
+        }
+        if (!this.players.every((p) => p.here || !p.on)) return this.push();
+        clearTimeout(this.timer);
+        this.due = 0;
+        this.phase = "lobby";
+        this.rosh = null;
+        this.purge();
+        this.push();
+      }
+      /** 还没准备好的人。房主不用准备 */
+      waiting() {
+        return this.players.filter((p) => p.on && !p.ready && p.id !== this.host);
+      }
       config(k, v) {
         const s = this.set, int = (v2, a, b) => Number.isInteger(v2) && v2 >= a && v2 <= b;
-        if (k === "mode" && ["rank", "award", "rosh"].includes(v)) {
-          if (v === "rosh" && s.mode !== v && s.rounds < 10) s.rounds = 10;
-          s.mode = v;
-        }
+        if (k === "mode" && ["rank", "award", "rosh"].includes(v)) s.mode = v;
+        if (k === "boss" && (v === 0 || int(v, 50, 2e4))) s.boss = v;
+        if (k === "team" && int(v, 20, 2e4)) s.team = v;
         for (const [n, all] of [["banks", BANKS], ["looks", LOOKS], ["ways", WAYS]]) if (k === n && Array.isArray(v)) {
           const t = Object.keys(all).filter((x) => v.includes(x));
           if (t.length) s[n] = t;
@@ -8914,6 +8982,11 @@ var require_room = __commonJS({
         }
       }
       start() {
+        clearTimeout(this.timer);
+        this.due = 0;
+        if (!this.players.some((p) => p.on)) return;
+        this.phase = "loading";
+        this.purge();
         this.gen++;
         this.round = 0;
         this.next?.then((q) => this.drop(q), () => {
@@ -8929,8 +9002,8 @@ var require_room = __commonJS({
           p.aw = [];
           Object.assign(p, fresh());
         }
-        const n = Math.max(1, this.players.filter((p) => p.on).length);
-        this.rosh = this.set.mode === "rosh" ? { hp: HP * n, max: HP * n, last: null } : null;
+        const n = Math.max(1, this.players.filter((p) => p.on).length), boss = this.set.boss || HP * n;
+        this.rosh = this.set.mode === "rosh" ? { hp: boss, max: boss, team: this.set.team, tmax: this.set.team, last: null, left: this.beat, at: 0 } : null;
         this.none = [];
         this.rep = null;
         this.sys("新的一局开始了", "sep");
@@ -8939,7 +9012,7 @@ var require_room = __commonJS({
       async advance() {
         clearTimeout(this.timer);
         this.paused = null;
-        if (this.round >= this.set.rounds || this.rosh?.hp === 0) return this.finish();
+        if (this.rosh ? this.fell() : this.round >= this.set.rounds) return this.finish();
         const gen = this.gen, old = this.q;
         this.phase = "loading";
         this.round++;
@@ -8972,7 +9045,12 @@ var require_room = __commonJS({
         this.t0 = Date.now();
         this.until = this.t0 + this.set.time * 1e3;
         this.solved = 0;
+        this.okAt = 0;
         this.field = this.players.filter((p) => p.on).length;
+        if (this.rosh) {
+          this.rosh.at = this.t0 + Math.max(3e3, this.rosh.left);
+          this.prowl();
+        }
         this.sched();
         this.sys(`第 ${this.round} 题：猜${WHAT[q.cat]}`, "sep");
         this.push();
@@ -8982,7 +9060,7 @@ var require_room = __commonJS({
           if (this.q === q) this.pics.pic(q.id, "full").catch(() => {
           });
         }, 1500).unref?.();
-        if (this.round < this.set.rounds) {
+        if (this.rosh || this.round < this.set.rounds) {
           this.next = this.prep();
           this.next.catch(() => {
           });
@@ -9040,6 +9118,7 @@ var require_room = __commonJS({
         }
         if (this.phase !== "guess" && this.phase !== "reveal") return;
         clearTimeout(this.timer);
+        clearTimeout(this.bite);
         this.paused = { at: Date.now(), back: 0 };
         this.sys("房主暂停了");
         this.push();
@@ -9059,11 +9138,42 @@ var require_room = __commonJS({
         this.paused = null;
         this.t0 += d;
         this.until += d;
+        if (this.okAt) this.okAt += d;
         if (this.phase === "guess") {
+          if (this.rosh) {
+            this.rosh.at += d;
+            this.prowl();
+          }
           this.sys("继续");
           this.sched();
         } else if (this.phase === "reveal") this.timer = setTimeout(() => this.advance(), Math.max(0, this.until - Date.now()));
         this.push();
+      }
+      /* ---- 肉山 ---- */
+      fell() {
+        return this.rosh.hp === 0 || this.rosh.team === 0;
+      }
+      /** 每过 15 秒攻击一次。只算作答的时间，公布答案和暂停时不走 */
+      prowl() {
+        clearTimeout(this.bite);
+        const r = this.rosh;
+        if (!r || this.phase !== "guess" || this.paused || this.fell()) return;
+        this.bite = setTimeout(() => {
+          r.at += this.beat;
+          this.maul();
+          if (r.team === 0) this.end();
+          else {
+            this.push();
+            this.prowl();
+          }
+        }, Math.max(0, r.at - Date.now()));
+      }
+      /** 肉山打全队一次。p 是答错的人，到点攻击时没有 */
+      maul(p) {
+        const r = this.rosh;
+        r.team = Math.max(0, r.team - CLAW);
+        if (p) p.claw++;
+        this.all({ t: "claw", id: p?.id ?? null, dmg: CLAW, team: r.team, tmax: r.tmax });
       }
       /* ---- 聊天即作答 ---- */
       say(p, raw) {
@@ -9073,13 +9183,20 @@ var require_room = __commonJS({
         if (p.stamps.length >= 12) return this.note(p, "说得太快了，歇一下");
         p.stamps.push(now);
         const msg = { t: "chat", k: "say", id: p.id, name: p.name, c: p.c, text };
-        if (this.phase !== "guess") return this.all(msg);
+        if (this.phase !== "guess") {
+          if (this.phase === "reveal") p.words++;
+          return this.all(msg);
+        }
         if (p.rank) return this.all({ ...msg, k: "in" }, (x) => x.rank);
         const N = this.book(), { keys, vague, skin } = N.read(text, this.q.a.k), no = "这条没有发出去，也不扣次数", tech = this.q.cat === "ability" && !keys.size && this.names.hero.read(text).keys.size;
         if (this.paused && (keys.size || vague || skin || tech || N.near(text))) return this.note(p, `暂停的时候不能作答。${no}`);
         if (!keys.size) {
           const x = vague || skin || tech || N.near(text);
-          if (!x) return this.all(msg);
+          if (!x) {
+            p.words++;
+            return this.all(msg);
+          }
+          if (!vague && !skin && !tech) p.typo++;
           return this.note(p, p.out ? "你的次数用完了，这条没有发出去" : skin ? `「${text}」里有皮肤名，答案要写英雄名。${no}` : tech ? `这题猜技能，要写技能名。打英雄名会列出他的技能，可以直接点。${no}` : vague ? `「${text}」对应不上唯一的名字，请打全名。${no}` : `没有「${text}」，是不是想打「${x.cn}」？${no}`);
         }
         if (p.out) return this.note(p, "你的次数用完了，带名字的消息不会发出去");
@@ -9094,7 +9211,7 @@ var require_room = __commonJS({
         if (k === this.q.a.k) {
           p.rank = ++this.solved;
           p.sec = Math.round((Date.now() - this.t0) / 100) / 10;
-          p.gain = this.set.mode === "award" ? EACH : Math.max(1, Math.max(this.field, this.players.length) - p.rank + 1);
+          p.gain = this.rosh ? 0 : this.set.mode === "award" ? EACH : Math.max(1, Math.max(this.field, this.players.length) - p.rank + 1);
           p.right++;
           if (p.rank === 1) p.first++;
           p.score += p.gain;
@@ -9104,6 +9221,10 @@ var require_room = __commonJS({
           if (p.sec <= FAST) p.quick++;
           if (!p.fastest || p.sec < p.fastest[0]) p.fastest = [p.sec, o];
           if (left <= 1 && (!p.buzzer || left < p.buzzer[0])) p.buzzer = [Math.round(left * 10) / 10, o];
+          if (!p.slow || p.sec > p.slow[0]) p.slow = [p.sec, o];
+          const gap = (Date.now() - this.okAt) / 1e3;
+          if (this.okAt && (!p.late || gap < p.late[0])) p.late = [Math.max(0.1, Math.round(gap * 10) / 10), o];
+          this.okAt = Date.now();
           if (this.rosh) this.strike(p);
           else this.all({ t: "chat", k: "ok", id: p.id, name: p.name, rank: p.rank, sec: p.sec, gain: p.gain });
         } else {
@@ -9114,12 +9235,9 @@ var require_room = __commonJS({
           p.send({ ...msg, k: "bad", n: p.wrong });
           this.all({ t: "chat", k: "miss", id: p.id, name: p.name, c: p.c, n: p.wrong }, (x) => x !== p);
           p.miss++;
-          if (this.rosh) {
-            const loss = Math.min(CLAW, p.score);
-            p.score -= loss;
-            p.claw++;
-            this.all({ t: "claw", id: p.id, loss });
-          }
+          const at = Math.round((Date.now() - this.t0) / 100) / 10;
+          if (!p.hasty || at < p.hasty[0]) p.hasty = [at, this.q.a.cn];
+          if (this.rosh) this.maul(p);
           if (this.set.tries && p.wrong >= this.set.tries) {
             p.out = true;
             this.sys(`${p.name} 的 ${this.set.tries} 次机会用完了`);
@@ -9131,22 +9249,16 @@ var require_room = __commonJS({
       /** 打中肉山 */
       strike(p) {
         const r = this.rosh, fast = p.sec <= FAST, dmg = fast ? CRIT : HIT;
-        p.score += dmg - p.gain;
-        p.gain = dmg;
         p.dmg += dmg;
         r.hp = Math.max(0, r.hp - dmg);
         const kill = r.hp === 0;
-        if (kill) {
-          r.last = p.id;
-          p.gain += LAST;
-          p.score += LAST;
-        }
-        this.all({ t: "chat", k: "ok", id: p.id, name: p.name, rank: p.rank, sec: p.sec, gain: p.gain, dmg, fast, kill });
+        if (kill) r.last = p.id;
+        this.all({ t: "chat", k: "ok", id: p.id, name: p.name, rank: p.rank, sec: p.sec, gain: 0, dmg, fast, kill });
         this.all({ t: "hit", id: p.id, name: p.name, dmg, fast, hp: r.hp, max: r.max, kill });
       }
       check() {
         if (this.phase !== "guess") return;
-        if (this.rosh?.hp === 0) return this.end();
+        if (this.rosh && (this.solved || this.fell())) return this.end();
         const live = this.players.filter((p) => p.on && !p.rank && !p.out);
         if (!live.length) {
           if (this.players.some((p) => p.on)) this.end();
@@ -9164,7 +9276,7 @@ var require_room = __commonJS({
         if (lv > this.level) {
           this.prev = this.level;
           this.level = lv;
-          this.sys(`还在猜的人都错满 ${lv * STEP} 次，画面多露出一点`, "zoom");
+          this.sys(`还在猜的人都错满 ${lv * STEP} 次，画面多显示一点`, "zoom");
           if (this.q.levels[lv + 1]) this.pics.pic(this.q.id, lv + 1).catch(() => {
           });
         }
@@ -9193,36 +9305,56 @@ var require_room = __commonJS({
         clearTimeout(this.timer);
         this.paused = null;
         this.phase = "reveal";
-        this.until = Date.now() + REVEAL * this.wait;
+        clearTimeout(this.bite);
+        const r = this.rosh;
+        if (r) {
+          r.left = Math.max(0, r.at - Date.now());
+          r.at = 0;
+        }
+        this.show = r ? this.fell() ? 7e3 : 5e3 : REVEAL;
+        this.until = Date.now() + this.show * this.wait;
         this.tally();
         for (const p of this.players) if (!p.rank) p.time += this.set.time;
         this.sys(`答案是 ${this.q.a.cn}${this.q.a.en === this.q.a.cn ? "" : `（${this.q.a.en}）`}`, "ans");
         this.push();
-        this.timer = setTimeout(() => this.advance(), REVEAL * this.wait);
+        this.timer = setTimeout(() => this.advance(), this.show * this.wait);
       }
       tally() {
         this.done++;
-        const ok = this.players.filter((p) => p.rank);
-        if (ok.length === 1 && Math.max(this.field, this.players.length) > 1) {
+        const ok = this.players.filter((p) => p.rank), o = this.q.a.cn;
+        for (const p of this.players) {
+          if (p.wrong && (!p.stuck || p.wrong > p.stuck[0])) p.stuck = [p.wrong, o];
+          if (this.rosh && ok.length) continue;
+          if (!p.rank && !p.wrong && p.on) p.mute++;
+          p.chill = p.rank ? 0 : p.chill + 1;
+          p.cold = Math.max(p.cold, p.chill);
+        }
+        if (!this.rosh && ok.length === 1 && Math.max(this.field, this.players.length) > 1) {
           ok[0].solo++;
           ok[0].only.push(this.q.a.cn);
         }
         if (!ok.length) this.none.push(this.q.a.cn);
         for (const p of this.players) {
-          if (this.rosh?.hp === 0 && !p.rank) continue;
           p.seen++;
           p.run = p.rank ? p.run + 1 : 0;
           p.best = Math.max(p.best, p.run);
         }
-        if (this.done >= 2 && this.done < this.set.rounds && this.players.length > 2) {
+        if (!this.rosh && this.done * 2 >= this.set.rounds && this.done < this.set.rounds && this.players.length > 1) {
+          const S = this.players.map((p) => p.score), hi = Math.max(...S);
+          if (S.filter((x) => x === hi).length === 1) this.players[S.indexOf(hi)].lead = true;
+        }
+        if (!this.rosh && this.done >= 2 && this.done < this.set.rounds && this.players.length > 2) {
           const S = this.players.map((p) => p.score), lo = Math.min(...S);
           if (S.filter((x) => x === lo).length === 1) this.players[S.indexOf(lo)].low = true;
         }
       }
       finish() {
         clearTimeout(this.timer);
+        clearTimeout(this.bite);
         this.paused = null;
         if (this.phase === "guess" && this.solved) this.tally();
+        for (const p of this.players) p.ready = p.here = false;
+        if (this.rosh) this.rosh.at = 0;
         this.gen++;
         this.next?.then((q) => this.drop(q), () => {
         });
@@ -9242,45 +9374,67 @@ var require_room = __commonJS({
       boast() {
         const L = [...this.players].sort((a, b) => b.score - a.score || a.time - b.time), t = L[0];
         this.crown = t?.score > 0 ? L.filter((p) => p.score === t.score && (this.set.mode === "award" || p.time === t.time)).map(({ id: id2, name, c, av, line }) => ({ id: id2, name, c, av, line })) : null;
-        if (this.rosh && this.rosh.hp > 0) this.crown = null;
+        if (this.rosh) this.crown = this.rosh.hp ? null : [...this.players].sort((a, b) => b.dmg - a.dmg).map(({ id: id2, name, c, av, line }) => ({ id: id2, name, c, av, line: id2 === this.rosh.last ? line : "" }));
         this.report();
       }
-      /** 战报：名次表和精彩瞬间。只用这一局的数据，不长期保存 */
+      /** 战报：个人数据、精彩瞬间、犯畜瞬间。只用这一局的数据，不长期保存 */
       report() {
         if (!this.done) {
           this.rep = null;
           return;
         }
-        const P = [...this.players].sort((a, b2) => b2.score - a.score || a.time - b2.time), H = [], many = P.length > 1;
-        const top = (f2, lo) => {
-          const m = lo === void 0 ? Math.max(...P.map(f2)) : Math.min(...P.map(f2));
-          return [m, P.filter((p) => f2(p) === m).map((p) => p.id)];
-        }, add = (k, ids, v, q2) => H.push({ k, ids, v, q: q2 });
-        const win = (this.crown || []).map((w) => P.find((p) => p.id === w.id)).filter(Boolean);
-        if (this.rosh && this.rosh.last && this.p(this.rosh.last)) add("last", [this.rosh.last], LAST);
-        const back = win.filter((p) => p.low);
-        if (back.length) add("back", back.map((p) => p.id));
-        const f = P.filter((p) => p.fastest).sort((a, b2) => a.fastest[0] - b2.fastest[0])[0];
-        if (f) add("fast", [f.id], f.fastest[0], f.fastest[1]);
+        const R = this.rosh, P = [...this.players].sort(R ? (a, b2) => b2.dmg - a.dmg || b2.right - a.right || a.miss - b2.miss : (a, b2) => b2.score - a.score || a.time - b2.time), many = P.length > 1, H = [], B = [];
+        const top = (f2) => {
+          const m2 = Math.max(...P.map(f2));
+          return [m2, P.filter((p) => f2(p) === m2).map((p) => p.id)];
+        }, one = (f2, dir) => P.filter(f2).sort((a, b2) => dir * (f2(a)[0] - f2(b2)[0]))[0], put = (L) => (k, ids, v, q2) => L.push({ k, ids, v, q: q2 }), add = put(H), bad = put(B);
+        const crown = new Set((this.crown || []).map((w2) => w2.id));
+        if (R) {
+          if (R.last && this.p(R.last)) add("last", [R.last]);
+          if (!R.hp && R.team === R.tmax) add("clean", []);
+          else if (!R.hp && R.team <= R.tmax * 0.2) add("clutch", [], R.team);
+          const [d, di] = top((p) => p.dmg);
+          if (d && many) add("carry", di, d);
+        }
+        const back = P.filter((p) => p.low && crown.has(p.id));
+        if (back.length && !R) add("back", back.map((p) => p.id));
+        const f = one((p) => p.fastest, 1);
+        if (f) add("fast", [f.id], ...f.fastest);
         const [b, bi] = top((p) => p.best);
         if (b >= 2) add("run", bi, b);
         const all = P.filter((p) => p.seen >= 3 && p.right >= p.seen);
-        if (all.length) add("all", all.map((p) => p.id), Math.max(...all.map((p) => p.seen)));
+        if (all.length && !R) add("all", all.map((p) => p.id), Math.max(...all.map((p) => p.seen)));
         const [s, si] = top((p) => p.solo);
         if (s && many) add("solo", si, s, si.length === 1 ? P.find((p) => p.id === si[0]).only.at(-1) : "");
-        const z = P.filter((p) => p.buzzer).sort((a, b2) => a.buzzer[0] - b2.buzzer[0])[0];
-        if (z) add("buzz", [z.id], z.buzzer[0], z.buzzer[1]);
+        const z = one((p) => p.buzzer, 1);
+        if (z) add("buzz", [z.id], ...z.buzzer);
         const [q, qi] = top((p) => p.quick);
         if (q) add("quick", qi, q);
-        if (this.rosh) {
-          const [c, ci] = top((p) => p.claw);
-          if (c) add("claw", ci, c);
-        } else {
-          const [w, wi] = top((p) => p.miss);
-          if (w >= 3) add("miss", wi, w);
-        }
-        if (this.none.length) add("none", [], this.none.length, this.none.at(-1));
-        this.rep = { at: Date.now(), done: this.done, mode: this.set.mode, level: this.set.level, rosh: this.rosh && { ...this.rosh }, hl: H, rows: P.map((p) => ({ id: p.id, name: p.name, c: p.c, av: p.av, score: p.score, right: p.right, seen: p.seen, best: p.fastest?.[0] ?? null, dmg: p.dmg })) };
+        if (R && !R.team && R.hp <= CRIT) bad("close", [], R.hp);
+        const [w, wi] = top((p) => p.miss);
+        if (w >= 2) bad(R ? "feed" : "miss", wi, w, R ? w * CLAW : "");
+        const sl = one((p) => p.slow, -1);
+        if (sl && sl.slow[0] >= 10 && sl.slow[1] !== f.fastest[1]) bad("slow", [sl.id], ...sl.slow);
+        const st = one((p) => p.stuck, -1);
+        if (st && st.stuck[0] >= 3) bad("stuck", [st.id], ...st.stuck);
+        const dr = P.filter((p) => p.lead && !crown.has(p.id));
+        if (dr.length && !R && crown.size) bad("drop", dr.map((p) => p.id));
+        const no = P.filter((p) => !p.right && p.seen >= 3).map((p) => p.id);
+        if (no.length && no.length < Math.max(2, P.length)) bad(R ? "idle" : "zero", no, Math.max(...P.map((p) => p.seen)));
+        const [c, ci] = top((p) => no.includes(p.id) ? 0 : p.cold);
+        if (c >= 3 && !R) bad("cold", ci, c);
+        if (this.none.length) bad("none", [], this.none.length, this.none.at(-1));
+        const la = one((p) => p.late, 1);
+        if (la && la.late[0] <= 1) bad("late", [la.id], ...la.late);
+        const ha = one((p) => p.hasty, 1);
+        if (ha && ha.hasty[0] <= 4) bad("hasty", [ha.id], ...ha.hasty);
+        const [t, ti] = top((p) => p.typo);
+        if (t >= 2) bad("typo", ti, t);
+        const [m, mi] = top((p) => p.mute);
+        if (m >= 2) bad("mute", mi, m);
+        const [x, xi] = top((p) => p.words);
+        if (x >= 6 && many) bad("chat", xi, x);
+        this.rep = { at: Date.now(), done: this.done, mode: this.set.mode, level: this.set.level, crown: this.crown, rosh: R && { hp: R.hp, max: R.max, team: R.team, tmax: R.tmax, last: R.last }, hl: H, bl: B.slice(0, 8), rows: P.map((p) => ({ id: p.id, name: p.name, c: p.c, av: p.av, score: p.score, right: p.right, seen: p.seen, best: p.fastest?.[0] ?? null, dmg: p.dmg, miss: p.miss, lost: p.claw * CLAW, quick: p.quick })) };
       }
       /** 颁奖。第 0 步公布答题得分，之后每步颁一个奖并重新排名，最后进入结算 */
       award(skip) {
@@ -9322,7 +9476,7 @@ var require_room = __commonJS({
         return level <= this.level && !this.paused;
       }
     };
-    module2.exports = { Room, BANKS, LOOKS, WAYS, LEVELS, urls, VOWS, FACES, tidy, HP, FAST };
+    module2.exports = { Room, BANKS, LOOKS, WAYS, LEVELS, urls, VOWS, FACES, tidy, HP, TEAM, FAST, CLAW };
   }
 });
 
@@ -9705,7 +9859,13 @@ function main() {
           if (w && w !== ws) w.close(4001);
           return rm.back(old, out);
         }
+        const twin = rm.twin(m.name);
+        if (twin && !twin.on) {
+          sit(rm, twin);
+          return rm.back(twin, out);
+        }
         if (rm.players.length >= 8) return out({ t: "err", code: "full", msg: "房间满了，最多 8 个人" });
+        if (twin) return out({ t: "err", code: "name", msg: `「${twin.name}」这个名字房间里有人用了，换一个名字再进` });
         const p = rm.add(m.name, () => {
         }, m);
         sit(rm, p);
